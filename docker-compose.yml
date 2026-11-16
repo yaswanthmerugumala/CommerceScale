@@ -1,0 +1,22 @@
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: commercescale-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: commercescale
+      POSTGRES_USER: ${DB_USERNAME}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - commercescale_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME} -d commercescale"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  commercescale_postgres_data:
