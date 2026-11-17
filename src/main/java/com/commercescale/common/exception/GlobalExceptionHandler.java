@@ -1,0 +1,65 @@
+
+package com.commercescale.common.exception;
+
+import com.commercescale.identity.service.EmailAlreadyExistsException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    @ExceptionHandler(EmailAlreadyExistsException.class)
+    public ResponseEntity<ApiError> handleEmailAlreadyExists(
+            EmailAlreadyExistsException exception
+    ) {
+        ApiError error = new ApiError(
+                Instant.now(),
+                HttpStatus.CONFLICT.value(),
+                "Conflict",
+                exception.getMessage(),
+                null
+        );
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ApiError> handleValidationErrors(
+            MethodArgumentNotValidException exception
+    ) {
+        Map<String, String> validationErrors = new LinkedHashMap<>();
+
+        exception.getBindingResult().getFieldErrors().forEach(fieldError ->
+                validationErrors.put(
+                        fieldError.getField(),
+                        fieldError.getDefaultMessage()
+                )
+        );
+
+        ApiError error = new ApiError(
+                Instant.now(),
+                HttpStatus.BAD_REQUEST.value(),
+                "Validation Failed",
+                "Please check the submitted fields",
+                validationErrors
+        );
+
+        return ResponseEntity.badRequest().body(error);
+    }
+
+    public record ApiError(
+            Instant timestamp,
+            int status,
+            String error,
+            String message,
+            Map<String, String> fieldErrors
+    ) {
+    }
+}
