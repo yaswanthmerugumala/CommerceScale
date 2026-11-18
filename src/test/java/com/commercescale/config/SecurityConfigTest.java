@@ -45,10 +45,10 @@ class SecurityConfigTest {
     }
 
     @Test
-    void shouldDenyUnknownApiEndpoint() throws Exception {
+    void shouldRejectUnauthenticatedRequestsToPrivateEndpoints() throws Exception {
 
         mockMvc.perform(get("/api/v1/private"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized());
     }
 
     @Test

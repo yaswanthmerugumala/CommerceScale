@@ -3,14 +3,15 @@ package com.commercescale.identity.controller;
 
 import com.commercescale.identity.entity.User;
 import com.commercescale.identity.service.EmailAlreadyExistsException;
+import com.commercescale.identity.service.LoginService;
 import com.commercescale.identity.service.RegistrationService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -26,6 +27,11 @@ class AuthControllerTest {
 
     @MockitoBean
     private RegistrationService registrationService;
+
+    @MockitoBean
+    private LoginService loginService;
+
+    // REGISTRATION TESTS
 
     @Test
     void shouldRegisterUserSuccessfully() throws Exception {
@@ -95,13 +101,58 @@ class AuthControllerTest {
         mockMvc.perform(post("/api/v1/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                            {
-                                "email": "test@example.com",
-                                "password": "SecurePass123"
-                            }
-                            """))
+                                {
+                                    "email": "test@example.com",
+                                    "password": "SecurePass123"
+                                }
+                                """))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.passwordHash").doesNotExist())
                 .andExpect(jsonPath("$.password").doesNotExist());
+    }
+
+    // LOGIN TESTS
+
+    @Test
+    void shouldLoginSuccessfully() throws Exception {
+
+        when(loginService.login(any()))
+                .thenReturn(new LoginService.LoginResponse(
+                        "test-access-token",
+                        "Bearer",
+                        900
+                ));
+
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "email": "test@example.com",
+                                    "password": "SecurePass123"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken")
+                        .value("test-access-token"))
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn").value(900));
+
+        verify(loginService).login(any());
+    }
+
+    @Test
+    void shouldRejectInvalidLoginInput() throws Exception {
+
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "email": "invalid-email",
+                                    "password": ""
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(loginService);
     }
 }
