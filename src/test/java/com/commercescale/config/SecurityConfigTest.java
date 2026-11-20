@@ -2,6 +2,7 @@
 package com.commercescale.config;
 
 import com.commercescale.identity.entity.User;
+import com.commercescale.identity.service.LoginService;
 import com.commercescale.identity.service.RegistrationService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -10,6 +11,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+
+import java.time.Instant;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
@@ -27,11 +30,17 @@ class SecurityConfigTest {
     @MockitoBean
     private RegistrationService registrationService;
 
+    @MockitoBean
+    private LoginService loginService;
+
     @Test
     void shouldAllowPublicRegistrationEndpoint() throws Exception {
 
         when(registrationService.register(any()))
-                .thenReturn(new User("security@example.com", "hashed-password"));
+                .thenReturn(new User(
+                        "security@example.com",
+                        "hashed-password"
+                ));
 
         mockMvc.perform(post("/api/v1/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -45,9 +54,85 @@ class SecurityConfigTest {
     }
 
     @Test
-    void shouldRejectUnauthenticatedRequestsToPrivateEndpoints() throws Exception {
+    void shouldAllowPublicLoginEndpoint() throws Exception {
+
+        when(loginService.login(any()))
+                .thenReturn(new LoginService.LoginResponse(
+                        "test-access-token",
+                        "test-refresh-token",
+                        "Bearer",
+                        900,
+                        Instant.parse("2026-12-20T00:00:00Z")
+                ));
+
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "email": "security@example.com",
+                                    "password": "SecurePass123"
+                                }
+                                """))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void shouldAllowPublicRefreshEndpoint() throws Exception {
+
+        when(loginService.refresh(any()))
+                .thenReturn(new LoginService.RefreshResponse(
+                        "new-access-token",
+                        "new-refresh-token",
+                        "Bearer",
+                        900,
+                        Instant.parse("2026-12-20T00:00:00Z")
+                ));
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "refreshToken": "valid-refresh-token"
+                                }
+                                """))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void shouldRejectUnauthenticatedRequestsToPrivateEndpoints()
+            throws Exception {
 
         mockMvc.perform(get("/api/v1/private"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldRejectUnauthenticatedIndividualLogout()
+            throws Exception {
+
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "refreshToken": "test-refresh-token"
+                                }
+                                """))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldRejectUnauthenticatedLogoutAll()
+            throws Exception {
+
+        mockMvc.perform(post("/api/v1/auth/logout-all"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldRejectMalformedBearerToken() throws Exception {
+
+        mockMvc.perform(post("/api/v1/auth/logout-all")
+                        .header("Authorization", "Bearer invalid-token"))
                 .andExpect(status().isUnauthorized());
     }
 

@@ -2,6 +2,9 @@
 package com.commercescale.common.exception;
 
 import com.commercescale.identity.service.EmailAlreadyExistsException;
+import com.commercescale.identity.service.InvalidCredentialsException;
+import com.commercescale.identity.service.InvalidRefreshTokenException;
+import com.commercescale.identity.service.RefreshTokenReuseException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -11,7 +14,6 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import com.commercescale.identity.service.InvalidCredentialsException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -64,6 +66,24 @@ public class GlobalExceptionHandler {
                 HttpStatus.UNAUTHORIZED.value(),
                 "Unauthorized",
                 exception.getMessage(),
+                null
+        );
+
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(error);
+    }
+
+    @ExceptionHandler({
+            InvalidRefreshTokenException.class,
+            RefreshTokenReuseException.class
+    })
+    public ResponseEntity<ApiError> handleInvalidRefreshToken(
+            RuntimeException exception
+    ) {
+        ApiError error = new ApiError(
+                Instant.now(),
+                HttpStatus.UNAUTHORIZED.value(),
+                "Unauthorized",
+                "Invalid or expired refresh token",
                 null
         );
 

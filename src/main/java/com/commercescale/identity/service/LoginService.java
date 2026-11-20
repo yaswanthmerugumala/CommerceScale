@@ -9,6 +9,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.Locale;
 
 @Service
@@ -17,18 +18,21 @@ public class LoginService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final RefreshTokenService refreshTokenService;
 
     public LoginService(
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
-            JwtService jwtService
+            JwtService jwtService,
+            RefreshTokenService refreshTokenService
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.refreshTokenService = refreshTokenService;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public LoginResponse login(LoginRequest request) {
 
         String normalizedEmail = request.email()
@@ -50,16 +54,58 @@ public class LoginService {
                 user.getEmail()
         );
 
+        RefreshTokenService.IssuedRefreshToken issuedRefreshToken =
+                refreshTokenService.createRefreshToken(user);
+
         return new LoginResponse(
                 accessToken,
+                issuedRefreshToken.token(),
                 "Bearer",
-                jwtService.getAccessTokenExpirySeconds()
+                jwtService.getAccessTokenExpirySeconds(),
+                issuedRefreshToken.expiresAt()
+        );
+    }
+
+    /*
+     * Do not add @Transactional here.
+     *
+     * RefreshTokenService must own the rotation transaction so that
+     * reuse-detection revocation can commit before its exception escapes.
+     */
+    public RefreshResponse refresh(String rawRefreshToken) {
+
+        RefreshTokenService.RotatedRefreshToken rotatedToken =
+                refreshTokenService.rotateRefreshToken(rawRefreshToken);
+
+        String accessToken = jwtService.generateAccessToken(
+                rotatedToken.userId(),
+                rotatedToken.email()
+        );
+
+        return new RefreshResponse(
+                accessToken,
+                rotatedToken.token(),
+                "Bearer",
+                jwtService.getAccessTokenExpirySeconds(),
+                rotatedToken.expiresAt()
         );
     }
 
     public record LoginResponse(
             String accessToken,
+            String refreshToken,
             String tokenType,
-            long expiresIn
-    ) {}
+            long expiresIn,
+            Instant refreshTokenExpiresAt
+    ) {
+    }
+
+    public record RefreshResponse(
+            String accessToken,
+            String refreshToken,
+            String tokenType,
+            long expiresIn,
+            Instant refreshTokenExpiresAt
+    ) {
+    }
 }

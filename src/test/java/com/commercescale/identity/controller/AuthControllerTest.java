@@ -1,17 +1,24 @@
 
 package com.commercescale.identity.controller;
 
+import com.commercescale.identity.dto.CurrentUserResponse;
 import com.commercescale.identity.entity.User;
+import com.commercescale.identity.service.CurrentUserService;
 import com.commercescale.identity.service.EmailAlreadyExistsException;
 import com.commercescale.identity.service.LoginService;
+import com.commercescale.identity.service.RefreshTokenService;
 import com.commercescale.identity.service.RegistrationService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.Authentication;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+
+import java.time.Instant;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -31,13 +38,34 @@ class AuthControllerTest {
     @MockitoBean
     private LoginService loginService;
 
+    @MockitoBean
+    private CurrentUserService currentUserService;
+
+    @MockitoBean
+    private RefreshTokenService refreshTokenService;
+
+    private RequestPostProcessor authenticatedRequest() {
+        Authentication authentication = mock(Authentication.class);
+
+        when(currentUserService.getCurrentUser(any(Authentication.class)))
+                .thenReturn(new CurrentUserResponse(42L, "test@example.com"));
+
+        return request -> {
+            request.setUserPrincipal(authentication);
+            return request;
+        };
+    }
+
     // REGISTRATION TESTS
 
     @Test
     void shouldRegisterUserSuccessfully() throws Exception {
 
         when(registrationService.register(any()))
-                .thenReturn(new User("test@example.com", "hashed-password"));
+                .thenReturn(new User(
+                        "test@example.com",
+                        "hashed-password"
+                ));
 
         mockMvc.perform(post("/api/v1/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -48,7 +76,8 @@ class AuthControllerTest {
                                 }
                                 """))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.email").value("test@example.com"));
+                .andExpect(jsonPath("$.email")
+                        .value("test@example.com"));
 
         verify(registrationService).register(any());
     }
@@ -96,7 +125,10 @@ class AuthControllerTest {
     void shouldNeverExposePasswordHashInResponse() throws Exception {
 
         when(registrationService.register(any()))
-                .thenReturn(new User("test@example.com", "hashed-password"));
+                .thenReturn(new User(
+                        "test@example.com",
+                        "hashed-password"
+                ));
 
         mockMvc.perform(post("/api/v1/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -116,11 +148,16 @@ class AuthControllerTest {
     @Test
     void shouldLoginSuccessfully() throws Exception {
 
+        Instant refreshTokenExpiry =
+                Instant.parse("2026-12-20T00:00:00Z");
+
         when(loginService.login(any()))
                 .thenReturn(new LoginService.LoginResponse(
                         "test-access-token",
+                        "test-refresh-token",
                         "Bearer",
-                        900
+                        900,
+                        refreshTokenExpiry
                 ));
 
         mockMvc.perform(post("/api/v1/auth/login")
@@ -134,8 +171,14 @@ class AuthControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.accessToken")
                         .value("test-access-token"))
-                .andExpect(jsonPath("$.tokenType").value("Bearer"))
-                .andExpect(jsonPath("$.expiresIn").value(900));
+                .andExpect(jsonPath("$.refreshToken")
+                        .value("test-refresh-token"))
+                .andExpect(jsonPath("$.tokenType")
+                        .value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn")
+                        .value(900))
+                .andExpect(jsonPath("$.refreshTokenExpiresAt")
+                        .value("2026-12-20T00:00:00Z"));
 
         verify(loginService).login(any());
     }
@@ -154,5 +197,56 @@ class AuthControllerTest {
                 .andExpect(status().isBadRequest());
 
         verifyNoInteractions(loginService);
+    }
+
+    // LOGOUT TESTS
+
+    @Test
+    void shouldLogoutSuccessfully() throws Exception {
+
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .with(authenticatedRequest())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "refreshToken": "test-refresh-token"
+                                }
+                                """))
+                .andExpect(status().isNoContent());
+
+        verify(currentUserService).getCurrentUser(any(Authentication.class));
+
+        verify(refreshTokenService).revokeRefreshToken(
+                "test-refresh-token",
+                42L
+        );
+    }
+
+    @Test
+    void shouldRejectLogoutWithInvalidRequest() throws Exception {
+
+        mockMvc.perform(post("/api/v1/auth/logout")
+                        .with(authenticatedRequest())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "refreshToken": ""
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+
+        verifyNoInteractions(refreshTokenService);
+    }
+
+    @Test
+    void shouldLogoutAllSessionsSuccessfully() throws Exception {
+
+        mockMvc.perform(post("/api/v1/auth/logout-all")
+                        .with(authenticatedRequest()))
+                .andExpect(status().isNoContent());
+
+        verify(currentUserService).getCurrentUser(any(Authentication.class));
+
+        verify(refreshTokenService).revokeAllRefreshTokens(42L);
     }
 }
