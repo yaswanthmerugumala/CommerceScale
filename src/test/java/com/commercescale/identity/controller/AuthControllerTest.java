@@ -3,11 +3,13 @@ package com.commercescale.identity.controller;
 
 import com.commercescale.identity.dto.CurrentUserResponse;
 import com.commercescale.identity.entity.User;
+import com.commercescale.identity.security.LoginRateLimiter;
 import com.commercescale.identity.service.CurrentUserService;
 import com.commercescale.identity.service.EmailAlreadyExistsException;
 import com.commercescale.identity.service.LoginService;
 import com.commercescale.identity.service.RefreshTokenService;
 import com.commercescale.identity.service.RegistrationService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -21,6 +23,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import java.time.Instant;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -43,6 +46,15 @@ class AuthControllerTest {
 
     @MockitoBean
     private RefreshTokenService refreshTokenService;
+
+    @MockitoBean
+    private LoginRateLimiter loginRateLimiter;
+
+    @BeforeEach
+    void allowLoginRequests() {
+        when(loginRateLimiter.checkLimit(anyString()))
+                .thenReturn(new LoginRateLimiter.RateLimitResult(true, 0));
+    }
 
     private RequestPostProcessor authenticatedRequest() {
         Authentication authentication = mock(Authentication.class);

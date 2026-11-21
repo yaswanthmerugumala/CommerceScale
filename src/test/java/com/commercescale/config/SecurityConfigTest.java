@@ -18,6 +18,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
@@ -97,6 +98,50 @@ class SecurityConfigTest {
                                 """))
                 .andExpect(status().isOk());
     }
+
+    @Test
+    void shouldRejectSixthLoginRequestFromSameIp() throws Exception {
+
+        when(loginService.login(any()))
+                .thenReturn(new LoginService.LoginResponse(
+                        "test-access-token",
+                        "test-refresh-token",
+                        "Bearer",
+                        900,
+                        Instant.parse("2026-12-20T00:00:00Z")
+                ));
+
+        String loginRequest = """
+                {
+                    "email": "security@example.com",
+                    "password": "SecurePass123"
+                }
+                """;
+
+        String testIp = "198.51.100.25";
+
+        // First five requests should be allowed.
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(post("/api/v1/auth/login")
+                            .with(request -> {
+                                request.setRemoteAddr(testIp);
+                                return request;
+                            })
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(loginRequest))
+                    .andExpect(status().isOk());
+        }
+
+        // Sixth request should be rejected.
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .with(request -> {
+                            request.setRemoteAddr(testIp);
+                            return request;
+                        })
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginRequest))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"));    }
 
     @Test
     void shouldRejectUnauthenticatedRequestsToPrivateEndpoints()
