@@ -13,8 +13,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
-public interface ReservationRepository
-        extends JpaRepository<Reservation, Long> {
+public interface ReservationRepository extends JpaRepository<Reservation, Long> {
 
     List<Reservation> findAllByInventoryId(Long inventoryId);
 
@@ -24,24 +23,48 @@ public interface ReservationRepository
     );
 
     @Query("""
-            SELECT r.inventory.id FROM Reservation r
+            SELECT r.inventory.id
+            FROM Reservation r
             WHERE r.id = :reservationId
             """)
     Optional<Long> findInventoryIdByReservationId(
             @Param("reservationId") Long reservationId
     );
 
+    @Query("""
+            SELECT r.inventory.id
+            FROM Reservation r
+            WHERE r.id IN :reservationIds
+            ORDER BY r.inventory.id ASC
+            """)
+    List<Long> findInventoryIdsByReservationIds(
+            @Param("reservationIds") List<Long> reservationIds
+    );
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
-            SELECT r FROM Reservation r
+            SELECT r
+            FROM Reservation r
             WHERE r.id = :reservationId
             """)
     Optional<Reservation> findByIdForUpdate(
             @Param("reservationId") Long reservationId
     );
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
-            SELECT r.id FROM Reservation r
+            SELECT r
+            FROM Reservation r
+            WHERE r.id IN :reservationIds
+            ORDER BY r.inventory.id ASC, r.id ASC
+            """)
+    List<Reservation> findAllByIdsForUpdate(
+            @Param("reservationIds") List<Long> reservationIds
+    );
+
+    @Query("""
+            SELECT r.id
+            FROM Reservation r
             WHERE r.status = :status
               AND r.expiresAt <= :currentTime
             ORDER BY r.expiresAt ASC

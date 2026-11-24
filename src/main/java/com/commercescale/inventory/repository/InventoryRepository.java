@@ -8,10 +8,10 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 
-public interface InventoryRepository
-        extends JpaRepository<Inventory, Long> {
+public interface InventoryRepository extends JpaRepository<Inventory, Long> {
 
     Optional<Inventory> findByProductId(Long productId);
 
@@ -19,19 +19,32 @@ public interface InventoryRepository
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
-        SELECT i FROM Inventory i
-        WHERE i.id = :inventoryId
-        """)
+            SELECT i
+            FROM Inventory i
+            WHERE i.id = :inventoryId
+            """)
     Optional<Inventory> findByIdForUpdate(
             @Param("inventoryId") Long inventoryId
     );
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
-            SELECT i FROM Inventory i
+            SELECT i
+            FROM Inventory i
             WHERE i.product.id = :productId
             """)
     Optional<Inventory> findByProductIdForUpdate(
             @Param("productId") Long productId
+    );
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT i
+            FROM Inventory i
+            WHERE i.id IN :inventoryIds
+            ORDER BY i.id ASC
+            """)
+    List<Inventory> findAllByIdsForUpdate(
+            @Param("inventoryIds") List<Long> inventoryIds
     );
 }
