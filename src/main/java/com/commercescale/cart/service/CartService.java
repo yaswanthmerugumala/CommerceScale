@@ -52,6 +52,21 @@ public class CartService {
     }
 
     @Transactional
+    public List<CartItemResponse> getCartForCheckout(Long userId) {
+        Cart cart = getExistingCart(userId);
+
+        if (cart.getItems().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Cannot checkout an empty cart"
+            );
+        }
+
+        return cart.getItems().stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    @Transactional
     public List<CartItemResponse> addItem(
             Long userId,
             Long productId,
@@ -152,7 +167,6 @@ public class CartService {
 
     private Cart getOrCreateCart(Long userId) {
 
-        // Fast path: lock an existing cart.
         var existingCart = cartRepository
                 .findByUserIdForUpdate(userId);
 
@@ -160,14 +174,11 @@ public class CartService {
             return existingCart.get();
         }
 
-        // Lock the user row to serialize first-time cart creation.
         User user = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(() -> new EntityNotFoundException(
                         "User not found"
                 ));
 
-        // Another transaction may have created the cart
-        // while this transaction was waiting for the user lock.
         return cartRepository.findByUserIdForUpdate(userId)
                 .orElseGet(() ->
                         cartRepository.save(new Cart(user))
