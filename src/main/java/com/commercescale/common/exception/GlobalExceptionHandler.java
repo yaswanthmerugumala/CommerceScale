@@ -7,6 +7,10 @@ import com.commercescale.identity.service.EmailAlreadyExistsException;
 import com.commercescale.identity.service.InvalidCredentialsException;
 import com.commercescale.identity.service.InvalidRefreshTokenException;
 import com.commercescale.identity.service.RefreshTokenReuseException;
+import com.commercescale.inventory.service.InventoryAlreadyExistsException;
+import com.commercescale.inventory.service.InventoryProductNotFoundException;
+import com.commercescale.inventory.service.InvalidReservationStateException;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -19,7 +23,6 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
-
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ApiError> handleIllegalArgument(
@@ -66,9 +69,54 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
     }
 
+    @ExceptionHandler(InventoryAlreadyExistsException.class)
+    public ResponseEntity<ApiError> handleInventoryAlreadyExists(
+            InventoryAlreadyExistsException exception
+    ) {
+        ApiError error = new ApiError(
+                Instant.now(),
+                HttpStatus.CONFLICT.value(),
+                "Conflict",
+                exception.getMessage(),
+                null
+        );
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
+    }
+
+    @ExceptionHandler(InvalidReservationStateException.class)
+    public ResponseEntity<ApiError> handleInvalidReservationState(
+            InvalidReservationStateException exception
+    ) {
+        ApiError error = new ApiError(
+                Instant.now(),
+                HttpStatus.CONFLICT.value(),
+                "Conflict",
+                exception.getMessage(),
+                null
+        );
+
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
+    }
+
     @ExceptionHandler(ProductNotFoundException.class)
     public ResponseEntity<ApiError> handleProductNotFound(
             ProductNotFoundException exception
+    ) {
+        ApiError error = new ApiError(
+                Instant.now(),
+                HttpStatus.NOT_FOUND.value(),
+                "Not Found",
+                exception.getMessage(),
+                null
+        );
+
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(error);
+    }
+
+    @ExceptionHandler(InventoryProductNotFoundException.class)
+    public ResponseEntity<ApiError> handleInventoryProductNotFound(
+            InventoryProductNotFoundException exception
     ) {
         ApiError error = new ApiError(
                 Instant.now(),
