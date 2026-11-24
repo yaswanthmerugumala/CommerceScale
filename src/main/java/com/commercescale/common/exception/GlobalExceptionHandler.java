@@ -10,7 +10,7 @@ import com.commercescale.identity.service.RefreshTokenReuseException;
 import com.commercescale.inventory.service.InventoryAlreadyExistsException;
 import com.commercescale.inventory.service.InventoryProductNotFoundException;
 import com.commercescale.inventory.service.InvalidReservationStateException;
-
+import jakarta.persistence.EntityNotFoundException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -117,6 +117,21 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(InventoryProductNotFoundException.class)
     public ResponseEntity<ApiError> handleInventoryProductNotFound(
             InventoryProductNotFoundException exception
+    ) {
+        ApiError error = new ApiError(
+                Instant.now(),
+                HttpStatus.NOT_FOUND.value(),
+                "Not Found",
+                exception.getMessage(),
+                null
+        );
+
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(error);
+    }
+
+    @ExceptionHandler(EntityNotFoundException.class)
+    public ResponseEntity<ApiError> handleEntityNotFound(
+            EntityNotFoundException exception
     ) {
         ApiError error = new ApiError(
                 Instant.now(),
