@@ -14,7 +14,6 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -228,7 +227,7 @@ class NotificationClaimServiceIntegrationTest {
                         eventId,
                         firstClaim.claimToken(),
                         "Simulated email provider failure",
-                        Instant.now(),
+                        Duration.ofSeconds(5),
                         2
                 )
         );
@@ -249,6 +248,13 @@ class NotificationClaimServiceIntegrationTest {
 
         assertEquals(1, firstAttempts);
 
+        // Make the retry eligible immediately for this test.
+        jdbcTemplate.update("""
+                UPDATE notification_inbox
+                SET next_attempt_at = statement_timestamp()
+                WHERE event_id = ?
+                """, eventId);
+
         List<NotificationClaim> secondClaims =
                 claimService.claimBatch(
                         "worker-2",
@@ -263,7 +269,7 @@ class NotificationClaimServiceIntegrationTest {
                         eventId,
                         secondClaims.get(0).claimToken(),
                         "Simulated email provider failure",
-                        Instant.now(),
+                        Duration.ofSeconds(5),
                         2
                 )
         );
@@ -297,7 +303,7 @@ class NotificationClaimServiceIntegrationTest {
                     last_error = 'Previous processing failure',
                     claimed_by = 'old-worker',
                     claim_token = gen_random_uuid(),
-                    locked_until = CURRENT_TIMESTAMP + INTERVAL '5 minutes'
+                    locked_until = statement_timestamp() + INTERVAL '5 minutes'
                 WHERE event_id = ?
                 """,
                 eventId
@@ -376,7 +382,7 @@ class NotificationClaimServiceIntegrationTest {
                 VALUES (
                     ?, 'TEST_EVENT', 'TEST', ?,
                     '{"message":"test"}'::jsonb,
-                    CURRENT_TIMESTAMP - INTERVAL '1 second'
+                    statement_timestamp() - INTERVAL '1 second'
                 )
                 """,
                 eventId,

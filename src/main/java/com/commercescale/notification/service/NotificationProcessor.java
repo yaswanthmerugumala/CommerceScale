@@ -9,7 +9,6 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
-import java.time.Instant;
 
 @Service
 public class NotificationProcessor {
@@ -39,8 +38,10 @@ public class NotificationProcessor {
 
         if (inbox.getStatus() != NotificationStatus.PROCESSING
                 || !claim.claimToken().equals(inbox.getClaimToken())
-                || inbox.getLockedUntil() == null
-                || !inbox.getLockedUntil().isAfter(Instant.now())) {
+                || !claimService.isClaimValid(
+                claim.eventId(),
+                claim.claimToken()
+        )) {
             return;
         }
 
@@ -72,7 +73,7 @@ public class NotificationProcessor {
                     claim.eventId(),
                     claim.claimToken(),
                     error,
-                    Instant.now().plusSeconds(retrySeconds),
+                    Duration.ofSeconds(retrySeconds),
                     MAX_ATTEMPTS
             );
         }

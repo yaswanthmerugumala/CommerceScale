@@ -6,9 +6,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.sql.Timestamp;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -39,13 +37,10 @@ public class NotificationClaimService {
             throw new IllegalArgumentException("Batch size must be between 1 and 1000");
         }
 
-        if (leaseDuration == null || leaseDuration.isZero()
-                || leaseDuration.isNegative()) {
-            throw new IllegalArgumentException("Lease duration must be positive");
-        }
-
-        Instant now = Instant.now();
-        Instant leaseUntil = now.plus(leaseDuration);
+        long leaseMillis = requirePositiveMillis(
+                leaseDuration,
+                "Lease duration must be positive"
+        );
 
         return jdbcTemplate.query("""
                 WITH candidates AS (
@@ -53,11 +48,11 @@ public class NotificationClaimService {
                     FROM notification_inbox
                     WHERE (
                         status = 'RECEIVED'
-                        AND next_attempt_at <= ?
+                        AND next_attempt_at <= statement_timestamp()
                     )
                     OR (
                         status = 'PROCESSING'
-                        AND locked_until <= ?
+                        AND locked_until <= statement_timestamp()
                     )
                     ORDER BY received_at, id
                     LIMIT ?
@@ -67,7 +62,8 @@ public class NotificationClaimService {
                 SET status = 'PROCESSING',
                     claimed_by = ?,
                     claim_token = gen_random_uuid(),
-                    locked_until = ?
+                    locked_until = statement_timestamp()
+                        + (?::double precision * INTERVAL '1 millisecond')
                 FROM candidates
                 WHERE inbox.id = candidates.id
                 RETURNING inbox.event_id, inbox.claim_token
@@ -76,12 +72,32 @@ public class NotificationClaimService {
                         resultSet.getObject("event_id", UUID.class),
                         resultSet.getObject("claim_token", UUID.class)
                 ),
-                Timestamp.from(now),
-                Timestamp.from(now),
                 batchSize,
                 workerId,
-                Timestamp.from(leaseUntil)
+                leaseMillis
         );
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isClaimValid(UUID eventId, UUID claimToken) {
+        validateClaim(eventId, claimToken);
+
+        Boolean valid = jdbcTemplate.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM notification_inbox
+                    WHERE event_id = ?
+                      AND status = 'PROCESSING'
+                      AND claim_token = ?
+                      AND locked_until > statement_timestamp()
+                )
+                """,
+                Boolean.class,
+                eventId,
+                claimToken
+        );
+
+        return Boolean.TRUE.equals(valid);
     }
 
     @Transactional
@@ -91,7 +107,7 @@ public class NotificationClaimService {
         int updated = jdbcTemplate.update("""
                 UPDATE notification_inbox
                 SET status = 'PROCESSED',
-                    processed_at = CURRENT_TIMESTAMP,
+                    processed_at = statement_timestamp(),
                     last_error = NULL,
                     claimed_by = NULL,
                     claim_token = NULL,
@@ -99,7 +115,7 @@ public class NotificationClaimService {
                 WHERE event_id = ?
                   AND status = 'PROCESSING'
                   AND claim_token = ?
-                  AND locked_until > CURRENT_TIMESTAMP
+                  AND locked_until > statement_timestamp()
                 """,
                 eventId,
                 claimToken
@@ -113,14 +129,19 @@ public class NotificationClaimService {
             UUID eventId,
             UUID claimToken,
             String error,
-            Instant retryAt,
+            Duration retryDelay,
             int maxAttempts
     ) {
         validateClaim(eventId, claimToken);
 
-        if (error == null || retryAt == null || maxAttempts < 1) {
+        if (error == null || maxAttempts < 1) {
             throw new IllegalArgumentException("Invalid failure details");
         }
+
+        long retryMillis = requirePositiveMillis(
+                retryDelay,
+                "Retry delay must be positive"
+        );
 
         String safeError = error.length() > 2000
                 ? error.substring(0, 2000)
@@ -133,7 +154,8 @@ public class NotificationClaimService {
                         WHEN attempts + 1 >= ? THEN 'FAILED'
                         ELSE 'RECEIVED'
                     END,
-                    next_attempt_at = ?,
+                    next_attempt_at = statement_timestamp()
+                        + (?::double precision * INTERVAL '1 millisecond'),
                     last_error = ?,
                     claimed_by = NULL,
                     claim_token = NULL,
@@ -141,10 +163,10 @@ public class NotificationClaimService {
                 WHERE event_id = ?
                   AND status = 'PROCESSING'
                   AND claim_token = ?
-                  AND locked_until > CURRENT_TIMESTAMP
+                  AND locked_until > statement_timestamp()
                 """,
                 maxAttempts,
-                Timestamp.from(retryAt),
+                retryMillis,
                 safeError,
                 eventId,
                 claimToken
@@ -152,7 +174,6 @@ public class NotificationClaimService {
 
         return updated == 1;
     }
-
 
     @Transactional
     public boolean retryFailedNotification(UUID eventId) {
@@ -163,7 +184,7 @@ public class NotificationClaimService {
         int updated = jdbcTemplate.update("""
                 UPDATE notification_inbox
                 SET status = 'RECEIVED',
-                    next_attempt_at = CURRENT_TIMESTAMP,
+                    next_attempt_at = statement_timestamp(),
                     claimed_by = NULL,
                     claim_token = NULL,
                     locked_until = NULL
@@ -176,6 +197,23 @@ public class NotificationClaimService {
         return updated == 1;
     }
 
+    private long requirePositiveMillis(Duration duration, String message) {
+        if (duration == null || duration.isZero() || duration.isNegative()) {
+            throw new IllegalArgumentException(message);
+        }
+
+        try {
+            long millis = duration.toMillis();
+
+            if (millis < 1) {
+                throw new IllegalArgumentException(message);
+            }
+
+            return millis;
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException(message, exception);
+        }
+    }
 
     private void validateClaim(UUID eventId, UUID claimToken) {
         if (eventId == null || claimToken == null) {

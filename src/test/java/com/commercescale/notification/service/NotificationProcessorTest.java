@@ -8,11 +8,11 @@ import com.commercescale.notification.repository.NotificationInboxRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -101,6 +101,9 @@ class NotificationProcessorTest {
         lenient().when(orderIdNode.asString())
                 .thenReturn("12345");
 
+        lenient().when(claimService.isClaimValid(eventId, claimToken))
+                .thenReturn(true);
+
         lenient().when(claimService.acknowledge(eventId, claimToken))
                 .thenReturn(true);
     }
@@ -117,7 +120,7 @@ class NotificationProcessorTest {
 
         verify(claimService).acknowledge(eventId, claimToken);
         verify(claimService, never()).recordFailure(
-                any(), any(), anyString(), any(), anyInt()
+                any(), any(), anyString(), any(Duration.class), anyInt()
         );
     }
 
@@ -163,7 +166,7 @@ class NotificationProcessorTest {
                 eq(eventId),
                 eq(claimToken),
                 eq("Email provider unavailable"),
-                any(Instant.class),
+                any(Duration.class),
                 eq(5)
         );
 
@@ -184,7 +187,7 @@ class NotificationProcessorTest {
                 eq(eventId),
                 eq(claimToken),
                 contains("email"),
-                any(Instant.class),
+                any(Duration.class),
                 eq(5)
         );
     }
@@ -203,7 +206,7 @@ class NotificationProcessorTest {
                 eq(eventId),
                 eq(claimToken),
                 contains("Unsupported notification event type"),
-                any(Instant.class),
+                any(Duration.class),
                 eq(5)
         );
     }
@@ -218,6 +221,7 @@ class NotificationProcessorTest {
                 anyString(), anyString(), anyString()
         );
 
+        verify(claimService, never()).isClaimValid(any(), any());
         verify(claimService, never()).acknowledge(any(), any());
         verify(claimService, never()).recordFailure(
                 any(), any(), anyString(), any(), anyInt()
@@ -226,8 +230,8 @@ class NotificationProcessorTest {
 
     @Test
     void expiredLeaseShouldNotProcessNotification() {
-        when(inbox.getLockedUntil())
-                .thenReturn(Instant.now().minusSeconds(60));
+        when(claimService.isClaimValid(eventId, claimToken))
+                .thenReturn(false);
 
         processor.processClaim(claim);
 
@@ -235,6 +239,7 @@ class NotificationProcessorTest {
                 anyString(), anyString(), anyString()
         );
 
+        verify(claimService).isClaimValid(eventId, claimToken);
         verify(claimService, never()).acknowledge(any(), any());
         verify(claimService, never()).recordFailure(
                 any(), any(), anyString(), any(), anyInt()
@@ -256,7 +261,7 @@ class NotificationProcessorTest {
                 eq(eventId),
                 eq(claimToken),
                 contains("lease expired"),
-                any(Instant.class),
+                any(Duration.class),
                 eq(5)
         );
     }
