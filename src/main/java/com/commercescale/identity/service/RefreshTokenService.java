@@ -5,6 +5,7 @@ import com.commercescale.identity.entity.RefreshToken;
 import com.commercescale.identity.entity.User;
 import com.commercescale.identity.repository.RefreshTokenRepository;
 import com.commercescale.identity.repository.UserRepository;
+import com.commercescale.identity.entity.UserRole;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -108,6 +109,7 @@ public class RefreshTokenService {
         return new RotatedRefreshToken(
                 lockedUser.getId(),
                 lockedUser.getEmail(),
+                lockedUser.getRole(),
                 replacement.token(),
                 replacement.expiresAt()
         );
@@ -233,6 +235,7 @@ public class RefreshTokenService {
     public record RotatedRefreshToken(
             Long userId,
             String email,
+            UserRole role,
             String token,
             Instant expiresAt
     ) {

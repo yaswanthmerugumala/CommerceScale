@@ -285,31 +285,104 @@ class NotificationClaimServiceIntegrationTest {
         assertEquals(2, finalAttempts);
     }
 
+    @Test
+    void adminRetryShouldRequeueFailedNotificationAndPreserveAttempts() {
+
+        UUID eventId = createEvent();
+
+        jdbcTemplate.update("""
+                UPDATE notification_inbox
+                SET status = 'FAILED',
+                    attempts = 5,
+                    last_error = 'Previous processing failure',
+                    claimed_by = 'old-worker',
+                    claim_token = gen_random_uuid(),
+                    locked_until = CURRENT_TIMESTAMP + INTERVAL '5 minutes'
+                WHERE event_id = ?
+                """,
+                eventId
+        );
+
+        assertTrue(claimService.retryFailedNotification(eventId));
+
+        String status = jdbcTemplate.queryForObject(
+                "SELECT status FROM notification_inbox WHERE event_id = ?",
+                String.class,
+                eventId
+        );
+
+        assertEquals("RECEIVED", status);
+
+        Integer attempts = jdbcTemplate.queryForObject(
+                "SELECT attempts FROM notification_inbox WHERE event_id = ?",
+                Integer.class,
+                eventId
+        );
+
+        assertEquals(5, attempts);
+
+        String lastError = jdbcTemplate.queryForObject(
+                "SELECT last_error FROM notification_inbox WHERE event_id = ?",
+                String.class,
+                eventId
+        );
+
+        assertEquals("Previous processing failure", lastError);
+
+        Integer clearedLeaseFields = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*)
+                FROM notification_inbox
+                WHERE event_id = ?
+                  AND claimed_by IS NULL
+                  AND claim_token IS NULL
+                  AND locked_until IS NULL
+                """,
+                Integer.class,
+                eventId
+        );
+
+        assertEquals(1, clearedLeaseFields);
+    }
+
+    @Test
+    void adminRetryShouldRejectNotificationThatIsNotFailed() {
+
+        UUID eventId = createEvent();
+
+        assertFalse(claimService.retryFailedNotification(eventId));
+
+        String status = jdbcTemplate.queryForObject(
+                "SELECT status FROM notification_inbox WHERE event_id = ?",
+                String.class,
+                eventId
+        );
+
+        assertEquals("RECEIVED", status);
+    }
 
     private UUID createEvent() {
 
         UUID eventId = UUID.randomUUID();
 
         jdbcTemplate.update("""
-            INSERT INTO notification_inbox (
-                event_id,
-                event_type,
-                aggregate_type,
-                aggregate_id,
-                payload,
-                next_attempt_at
-            )
-            VALUES (
-                ?, 'TEST_EVENT', 'TEST', ?,
-                '{"message":"test"}'::jsonb,
-                CURRENT_TIMESTAMP - INTERVAL '1 second'
-            )
-            """,
+                INSERT INTO notification_inbox (
+                    event_id,
+                    event_type,
+                    aggregate_type,
+                    aggregate_id,
+                    payload,
+                    next_attempt_at
+                )
+                VALUES (
+                    ?, 'TEST_EVENT', 'TEST', ?,
+                    '{"message":"test"}'::jsonb,
+                    CURRENT_TIMESTAMP - INTERVAL '1 second'
+                )
+                """,
                 eventId,
                 COUNTER.incrementAndGet()
         );
 
         return eventId;
     }
-
 }

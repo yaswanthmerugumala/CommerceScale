@@ -51,7 +51,8 @@ public class LoginService {
 
         String accessToken = jwtService.generateAccessToken(
                 user.getId(),
-                user.getEmail()
+                user.getEmail(),
+                user.getRole()
         );
 
         RefreshTokenService.IssuedRefreshToken issuedRefreshToken =
@@ -68,9 +69,7 @@ public class LoginService {
 
     /*
      * Do not add @Transactional here.
-     *
-     * RefreshTokenService must own the rotation transaction so that
-     * reuse-detection revocation can commit before its exception escapes.
+     * RefreshTokenService must own the rotation transaction.
      */
     public RefreshResponse refresh(String rawRefreshToken) {
 
@@ -79,7 +78,8 @@ public class LoginService {
 
         String accessToken = jwtService.generateAccessToken(
                 rotatedToken.userId(),
-                rotatedToken.email()
+                rotatedToken.email(),
+                rotatedToken.role()
         );
 
         return new RefreshResponse(

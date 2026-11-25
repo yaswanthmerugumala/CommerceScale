@@ -153,6 +153,30 @@ public class NotificationClaimService {
         return updated == 1;
     }
 
+
+    @Transactional
+    public boolean retryFailedNotification(UUID eventId) {
+        if (eventId == null) {
+            throw new IllegalArgumentException("Event ID is required");
+        }
+
+        int updated = jdbcTemplate.update("""
+                UPDATE notification_inbox
+                SET status = 'RECEIVED',
+                    next_attempt_at = CURRENT_TIMESTAMP,
+                    claimed_by = NULL,
+                    claim_token = NULL,
+                    locked_until = NULL
+                WHERE event_id = ?
+                  AND status = 'FAILED'
+                """,
+                eventId
+        );
+
+        return updated == 1;
+    }
+
+
     private void validateClaim(UUID eventId, UUID claimToken) {
         if (eventId == null || claimToken == null) {
             throw new IllegalArgumentException(
