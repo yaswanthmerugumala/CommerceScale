@@ -145,12 +145,14 @@ public class OrderService {
     }
 
     // Build the JSON payload for the ORDER_CREATED event.
+
     private ObjectNode createOrderCreatedPayload(Order order) {
 
         ObjectNode payload = objectMapper.createObjectNode();
 
         payload.put("orderId", order.getId());
         payload.put("userId", order.getUser().getId());
+        payload.put("email", order.getUser().getEmail());
         payload.put("status", order.getStatus().name());
         payload.put("totalAmount", order.getTotalAmount());
 
@@ -160,39 +162,17 @@ public class OrderService {
 
             ObjectNode itemPayload = items.addObject();
 
-            itemPayload.put(
-                    "productId",
-                    item.getProduct().getId()
-            );
-
-            itemPayload.put(
-                    "productName",
-                    item.getProductName()
-            );
-
-            itemPayload.put(
-                    "sku",
-                    item.getSku()
-            );
-
-            itemPayload.put(
-                    "unitPrice",
-                    item.getUnitPrice()
-            );
-
-            itemPayload.put(
-                    "quantity",
-                    item.getQuantity()
-            );
-
-            itemPayload.put(
-                    "lineTotal",
-                    item.getLineTotal()
-            );
+            itemPayload.put("productId", item.getProduct().getId());
+            itemPayload.put("productName", item.getProductName());
+            itemPayload.put("sku", item.getSku());
+            itemPayload.put("unitPrice", item.getUnitPrice());
+            itemPayload.put("quantity", item.getQuantity());
+            itemPayload.put("lineTotal", item.getLineTotal());
         }
 
         return payload;
     }
+
 
     // Retrieve all orders belonging to a customer.
     @Transactional(readOnly = true)

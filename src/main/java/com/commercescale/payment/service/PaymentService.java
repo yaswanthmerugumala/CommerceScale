@@ -180,6 +180,7 @@ public class PaymentService {
         return toResponse(payment);
     }
 
+
     private void recordPaymentEvent(
             Payment payment,
             String eventType
@@ -189,6 +190,7 @@ public class PaymentService {
         payload.put("paymentId", payment.getId());
         payload.put("orderId", payment.getOrder().getId());
         payload.put("userId", payment.getOrder().getUser().getId());
+        payload.put("email", payment.getOrder().getUser().getEmail());
         payload.put("amount", payment.getAmount());
         payload.put("status", payment.getStatus().name());
 
@@ -213,6 +215,7 @@ public class PaymentService {
                 payload
         );
     }
+
 
     private PaymentResponse toResponse(Payment payment) {
         return new PaymentResponse(
