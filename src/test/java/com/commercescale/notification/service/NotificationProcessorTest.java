@@ -1,0 +1,263 @@
+
+package com.commercescale.notification.service;
+
+import com.commercescale.notification.dto.NotificationClaim;
+import com.commercescale.notification.entity.NotificationInbox;
+import com.commercescale.notification.entity.NotificationStatus;
+import com.commercescale.notification.repository.NotificationInboxRepository;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.JsonNode;
+
+import java.time.Instant;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+@ExtendWith(MockitoExtension.class)
+class NotificationProcessorTest {
+
+    @Mock
+    private NotificationInboxRepository inboxRepository;
+
+    @Mock
+    private NotificationClaimService claimService;
+
+    @Mock
+    private EmailProvider emailProvider;
+
+    @Mock
+    private NotificationInbox inbox;
+
+    @Mock
+    private JsonNode payload;
+
+    @Mock
+    private JsonNode emailNode;
+
+    @Mock
+    private JsonNode orderIdNode;
+
+    private NotificationProcessor processor;
+
+    private UUID eventId;
+    private UUID claimToken;
+    private NotificationClaim claim;
+
+    @BeforeEach
+    void setUp() {
+        processor = new NotificationProcessor(
+                inboxRepository,
+                claimService,
+                emailProvider
+        );
+
+        eventId = UUID.randomUUID();
+        claimToken = UUID.randomUUID();
+        claim = new NotificationClaim(eventId, claimToken);
+
+        lenient().when(inboxRepository.findByEventId(eventId))
+                .thenReturn(Optional.of(inbox));
+
+        lenient().when(inbox.getStatus())
+                .thenReturn(NotificationStatus.PROCESSING);
+
+        lenient().when(inbox.getClaimToken())
+                .thenReturn(claimToken);
+
+        lenient().when(inbox.getLockedUntil())
+                .thenReturn(Instant.now().plusSeconds(60));
+
+        lenient().when(inbox.getPayload())
+                .thenReturn(payload);
+
+        lenient().when(inbox.getEventType())
+                .thenReturn("ORDER_CREATED");
+
+        lenient().when(inbox.getAttempts())
+                .thenReturn(0);
+
+        lenient().when(payload.get("email"))
+                .thenReturn(emailNode);
+
+        lenient().when(payload.get("orderId"))
+                .thenReturn(orderIdNode);
+
+        lenient().when(emailNode.isNull())
+                .thenReturn(false);
+
+        lenient().when(emailNode.asString())
+                .thenReturn("customer@example.com");
+
+        lenient().when(orderIdNode.isNull())
+                .thenReturn(false);
+
+        lenient().when(orderIdNode.asString())
+                .thenReturn("12345");
+
+        lenient().when(claimService.acknowledge(eventId, claimToken))
+                .thenReturn(true);
+    }
+
+    @Test
+    void orderCreatedShouldSendEmailAndAcknowledge() {
+        processor.processClaim(claim);
+
+        verify(emailProvider).send(
+                "customer@example.com",
+                "Order received",
+                "Your order 12345 has been received."
+        );
+
+        verify(claimService).acknowledge(eventId, claimToken);
+        verify(claimService, never()).recordFailure(
+                any(), any(), anyString(), any(), anyInt()
+        );
+    }
+
+    @Test
+    void paymentSucceededShouldSendEmailAndAcknowledge() {
+        when(inbox.getEventType()).thenReturn("PAYMENT_SUCCEEDED");
+
+        processor.processClaim(claim);
+
+        verify(emailProvider).send(
+                "customer@example.com",
+                "Payment successful",
+                "Payment for order 12345 was successful."
+        );
+
+        verify(claimService).acknowledge(eventId, claimToken);
+    }
+
+    @Test
+    void paymentFailedShouldSendEmailAndAcknowledge() {
+        when(inbox.getEventType()).thenReturn("PAYMENT_FAILED");
+
+        processor.processClaim(claim);
+
+        verify(emailProvider).send(
+                "customer@example.com",
+                "Payment failed",
+                "Payment for order 12345 failed."
+        );
+
+        verify(claimService).acknowledge(eventId, claimToken);
+    }
+
+    @Test
+    void providerFailureShouldScheduleRetry() {
+        doThrow(new RuntimeException("Email provider unavailable"))
+                .when(emailProvider)
+                .send(anyString(), anyString(), anyString());
+
+        processor.processClaim(claim);
+
+        verify(claimService).recordFailure(
+                eq(eventId),
+                eq(claimToken),
+                eq("Email provider unavailable"),
+                any(Instant.class),
+                eq(5)
+        );
+
+        verify(claimService, never()).acknowledge(any(), any());
+    }
+
+    @Test
+    void missingEmailShouldScheduleRetry() {
+        doReturn(null).when(payload).get("email");
+
+        processor.processClaim(claim);
+
+        verify(emailProvider, never()).send(
+                anyString(), anyString(), anyString()
+        );
+
+        verify(claimService).recordFailure(
+                eq(eventId),
+                eq(claimToken),
+                contains("email"),
+                any(Instant.class),
+                eq(5)
+        );
+    }
+
+    @Test
+    void unsupportedEventTypeShouldScheduleRetry() {
+        when(inbox.getEventType()).thenReturn("UNKNOWN_EVENT");
+
+        processor.processClaim(claim);
+
+        verify(emailProvider, never()).send(
+                anyString(), anyString(), anyString()
+        );
+
+        verify(claimService).recordFailure(
+                eq(eventId),
+                eq(claimToken),
+                contains("Unsupported notification event type"),
+                any(Instant.class),
+                eq(5)
+        );
+    }
+
+    @Test
+    void staleClaimTokenShouldNotProcessNotification() {
+        when(inbox.getClaimToken()).thenReturn(UUID.randomUUID());
+
+        processor.processClaim(claim);
+
+        verify(emailProvider, never()).send(
+                anyString(), anyString(), anyString()
+        );
+
+        verify(claimService, never()).acknowledge(any(), any());
+        verify(claimService, never()).recordFailure(
+                any(), any(), anyString(), any(), anyInt()
+        );
+    }
+
+    @Test
+    void expiredLeaseShouldNotProcessNotification() {
+        when(inbox.getLockedUntil())
+                .thenReturn(Instant.now().minusSeconds(60));
+
+        processor.processClaim(claim);
+
+        verify(emailProvider, never()).send(
+                anyString(), anyString(), anyString()
+        );
+
+        verify(claimService, never()).acknowledge(any(), any());
+        verify(claimService, never()).recordFailure(
+                any(), any(), anyString(), any(), anyInt()
+        );
+    }
+
+    @Test
+    void failedAcknowledgementShouldScheduleRetry() {
+        when(claimService.acknowledge(eventId, claimToken))
+                .thenReturn(false);
+
+        processor.processClaim(claim);
+
+        verify(emailProvider).send(
+                anyString(), anyString(), anyString()
+        );
+
+        verify(claimService).recordFailure(
+                eq(eventId),
+                eq(claimToken),
+                contains("lease expired"),
+                any(Instant.class),
+                eq(5)
+        );
+    }
+}
