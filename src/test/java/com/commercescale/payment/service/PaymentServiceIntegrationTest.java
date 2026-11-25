@@ -15,6 +15,8 @@ import com.commercescale.order.entity.Order;
 import com.commercescale.order.entity.OrderStatus;
 import com.commercescale.order.repository.OrderRepository;
 import com.commercescale.order.service.OrderService;
+import com.commercescale.outbox.entity.OutboxEvent;
+import com.commercescale.outbox.repository.OutboxEventRepository;
 import com.commercescale.payment.dto.PaymentResponse;
 import com.commercescale.payment.entity.Payment;
 import com.commercescale.payment.entity.PaymentStatus;
@@ -22,6 +24,7 @@ import com.commercescale.payment.repository.PaymentRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -91,6 +94,12 @@ class PaymentServiceIntegrationTest {
     @Autowired
     private PaymentRepository paymentRepository;
 
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     @Test
     void successfulPaymentShouldConfirmOrderAndFulfillReservations() {
 
@@ -147,10 +156,37 @@ class PaymentServiceIntegrationTest {
                 Reservation.Status.FULFILLED,
                 reservations.get(0).getStatus()
         );
+
+        List<OutboxEvent> paymentEvents =
+                findPaymentEvents(paymentResponse.paymentId());
+
+        assertEquals(1, paymentEvents.size());
+
+        OutboxEvent event = paymentEvents.get(0);
+
+        assertEquals("PAYMENT", event.getAggregateType());
+        assertEquals(paymentResponse.paymentId(), event.getAggregateId());
+        assertEquals("PAYMENT_SUCCEEDED", event.getEventType());
+        assertEquals(
+                paymentResponse.paymentId().longValue(),
+                event.getPayload().get("paymentId").asLong()
+        );
+        assertEquals(
+                orderResponse.orderId().longValue(),
+                event.getPayload().get("orderId").asLong()
+        );
+        assertEquals(
+                user.getId().longValue(),
+                event.getPayload().get("userId").asLong()
+        );
+        assertEquals(
+                "SUCCESS",
+                event.getPayload().get("status").asString()
+        );
     }
 
     @Test
-    void repeatedPaymentRequestShouldReturnExistingPayment() {
+    void repeatedPaymentRequestShouldReturnExistingPaymentWithoutDuplicateEvent() {
 
         User user = createUser();
         Product product = createProduct();
@@ -181,6 +217,97 @@ class PaymentServiceIntegrationTest {
 
         assertTrue(
                 paymentRepository.findByOrderId(orderResponse.orderId()).isPresent()
+        );
+
+        List<OutboxEvent> paymentEvents =
+                findPaymentEvents(firstResponse.paymentId());
+
+        assertEquals(1, paymentEvents.size());
+        assertEquals(
+                "PAYMENT_SUCCEEDED",
+                paymentEvents.get(0).getEventType()
+        );
+        assertEquals(
+                firstResponse.paymentId(),
+                paymentEvents.get(0).getAggregateId()
+        );
+    }
+
+    @Test
+    void outboxInsertFailureShouldRollbackPaymentAndOrderChanges() {
+
+        User user = createUser();
+        Product product = createProduct();
+        Inventory inventory = createInventory(product, 10);
+
+        cartService.addItem(user.getId(), product.getId(), 2);
+
+        OrderResponse orderResponse = orderService.checkout(user.getId());
+
+        String constraintName = "chk_test_reject_payment_event";
+
+        jdbcTemplate.execute("""
+                ALTER TABLE outbox_events
+                ADD CONSTRAINT chk_test_reject_payment_event
+                CHECK (
+                    event_type <> 'PAYMENT_SUCCEEDED'
+                    OR payload->>'orderId' IS DISTINCT FROM '%s'
+                )
+                """.formatted(orderResponse.orderId()));
+
+        try {
+            assertThrows(
+                    RuntimeException.class,
+                    () -> paymentService.processPayment(
+                            orderResponse.orderId(),
+                            user.getId(),
+                            "payment-rollback-key-" + COUNTER.get()
+                    )
+            );
+        } finally {
+            jdbcTemplate.execute("""
+                    ALTER TABLE outbox_events
+                    DROP CONSTRAINT IF EXISTS chk_test_reject_payment_event
+                    """);
+        }
+
+        assertTrue(
+                paymentRepository.findByOrderId(orderResponse.orderId()).isEmpty()
+        );
+
+        Order persistedOrder =
+                orderRepository.findById(orderResponse.orderId())
+                        .orElseThrow();
+
+        assertEquals(
+                OrderStatus.PENDING_PAYMENT,
+                persistedOrder.getStatus()
+        );
+
+        Inventory persistedInventory =
+                inventoryRepository.findByProductId(product.getId())
+                        .orElseThrow();
+
+        assertEquals(8, persistedInventory.getAvailableQuantity());
+        assertEquals(2, persistedInventory.getReservedQuantity());
+
+        List<Reservation> reservations =
+                reservationRepository.findAllByInventoryId(inventory.getId());
+
+        assertEquals(1, reservations.size());
+        assertEquals(
+                Reservation.Status.ACTIVE,
+                reservations.get(0).getStatus()
+        );
+
+        assertTrue(
+                outboxEventRepository.findAll().stream()
+                        .noneMatch(event ->
+                                "PAYMENT".equals(event.getAggregateType())
+                                        && event.getPayload().has("orderId")
+                                        && event.getPayload().get("orderId").asLong()
+                                        == orderResponse.orderId()
+                        )
         );
     }
 
@@ -215,6 +342,15 @@ class PaymentServiceIntegrationTest {
                         .orElseThrow();
 
         assertEquals(OrderStatus.PENDING_PAYMENT, persistedOrder.getStatus());
+    }
+
+    private List<OutboxEvent> findPaymentEvents(Long paymentId) {
+        return outboxEventRepository.findAll().stream()
+                .filter(event ->
+                        "PAYMENT".equals(event.getAggregateType())
+                                && paymentId.equals(event.getAggregateId())
+                )
+                .toList();
     }
 
     private User createUser() {

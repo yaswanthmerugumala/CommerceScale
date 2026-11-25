@@ -1,12 +1,14 @@
 
 package com.commercescale.payment.service;
 
+import com.commercescale.identity.entity.User;
 import com.commercescale.inventory.entity.Reservation;
 import com.commercescale.inventory.service.ReservationService;
 import com.commercescale.order.entity.Order;
 import com.commercescale.order.entity.OrderItem;
 import com.commercescale.order.entity.OrderStatus;
 import com.commercescale.order.repository.OrderRepository;
+import com.commercescale.outbox.service.OutboxEventService;
 import com.commercescale.payment.dto.PaymentResponse;
 import com.commercescale.payment.entity.Payment;
 import com.commercescale.payment.entity.PaymentStatus;
@@ -18,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -25,6 +28,9 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -43,13 +49,21 @@ class PaymentServiceTest {
     private SimulatedPaymentProvider paymentProvider;
 
     @Mock
+    private OutboxEventService outboxEventService;
+
+    @Mock
     private Order order;
+
+    @Mock
+    private User user;
 
     @Mock
     private OrderItem orderItem;
 
     @Mock
     private Reservation reservation;
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     private PaymentService paymentService;
 
@@ -60,10 +74,15 @@ class PaymentServiceTest {
                 paymentRepository,
                 reservationService,
                 paymentProvider,
+                outboxEventService,
+                objectMapper,
                 false
         );
 
         lenient().when(order.getId()).thenReturn(10L);
+        lenient().when(order.getUser()).thenReturn(user);
+        lenient().when(user.getId()).thenReturn(1L);
+
         lenient().when(order.getStatus())
                 .thenReturn(OrderStatus.PENDING_PAYMENT);
         lenient().when(order.getTotalAmount())
@@ -126,10 +145,22 @@ class PaymentServiceTest {
 
         verify(paymentProvider).processPayment();
 
-        verify(reservationService, never())
-                .releaseAll(anyList());
-
+        verify(reservationService, never()).releaseAll(anyList());
         verify(order, never()).cancel();
+
+        verify(outboxEventService).recordEvent(
+                eq("PAYMENT"),
+                nullable(Long.class),
+                eq("PAYMENT_SUCCEEDED"),
+                any()
+        );
+
+        verify(outboxEventService, never()).recordEvent(
+                eq("PAYMENT"),
+                nullable(Long.class),
+                eq("PAYMENT_FAILED"),
+                any()
+        );
     }
 
     @Test
@@ -139,6 +170,8 @@ class PaymentServiceTest {
                 paymentRepository,
                 reservationService,
                 paymentProvider,
+                outboxEventService,
+                objectMapper,
                 true
         );
 
@@ -169,10 +202,22 @@ class PaymentServiceTest {
                 "Simulated payment failure"
         );
 
-        verify(reservationService, never())
-                .fulfillAll(anyList());
-
+        verify(reservationService, never()).fulfillAll(anyList());
         verify(order, never()).confirm();
+
+        verify(outboxEventService).recordEvent(
+                eq("PAYMENT"),
+                nullable(Long.class),
+                eq("PAYMENT_FAILED"),
+                any()
+        );
+
+        verify(outboxEventService, never()).recordEvent(
+                eq("PAYMENT"),
+                nullable(Long.class),
+                eq("PAYMENT_SUCCEEDED"),
+                any()
+        );
     }
 
     @Test
@@ -204,9 +249,21 @@ class PaymentServiceTest {
         verify(order).cancel();
 
         verify(order, never()).confirm();
+        verify(reservationService, never()).releaseAll(anyList());
 
-        verify(reservationService, never())
-                .releaseAll(anyList());
+        verify(outboxEventService).recordEvent(
+                eq("PAYMENT"),
+                nullable(Long.class),
+                eq("PAYMENT_FAILED"),
+                any()
+        );
+
+        verify(outboxEventService, never()).recordEvent(
+                eq("PAYMENT"),
+                nullable(Long.class),
+                eq("PAYMENT_SUCCEEDED"),
+                any()
+        );
     }
 
     @Test
@@ -241,6 +298,7 @@ class PaymentServiceTest {
 
         verifyNoInteractions(paymentProvider);
         verifyNoInteractions(reservationService);
+        verifyNoInteractions(outboxEventService);
 
         verify(order, never()).confirm();
         verify(order, never()).cancel();
@@ -271,6 +329,7 @@ class PaymentServiceTest {
 
         verifyNoInteractions(paymentProvider);
         verifyNoInteractions(reservationService);
+        verifyNoInteractions(outboxEventService);
     }
 
     @Test
@@ -289,6 +348,7 @@ class PaymentServiceTest {
 
         verifyNoInteractions(paymentProvider);
         verifyNoInteractions(reservationService);
+        verifyNoInteractions(outboxEventService);
 
         verify(paymentRepository, never())
                 .saveAndFlush(any(Payment.class));

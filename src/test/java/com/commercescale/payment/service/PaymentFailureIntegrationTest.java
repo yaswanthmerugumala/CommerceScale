@@ -15,6 +15,8 @@ import com.commercescale.order.entity.Order;
 import com.commercescale.order.entity.OrderStatus;
 import com.commercescale.order.repository.OrderRepository;
 import com.commercescale.order.service.OrderService;
+import com.commercescale.outbox.entity.OutboxEvent;
+import com.commercescale.outbox.repository.OutboxEventRepository;
 import com.commercescale.payment.dto.PaymentResponse;
 import com.commercescale.payment.entity.Payment;
 import com.commercescale.payment.entity.PaymentStatus;
@@ -22,6 +24,7 @@ import com.commercescale.payment.repository.PaymentRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -104,6 +107,12 @@ class PaymentFailureIntegrationTest {
     @Autowired
     private PaymentRepository paymentRepository;
 
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     @Test
     void failedPaymentShouldCancelOrderAndReleaseInventory() {
 
@@ -172,6 +181,43 @@ class PaymentFailureIntegrationTest {
         assertEquals(
                 Reservation.Status.RELEASED,
                 reservations.get(0).getStatus()
+        );
+
+        List<OutboxEvent> paymentEvents =
+                outboxEventRepository.findAll().stream()
+                        .filter(event ->
+                                "PAYMENT".equals(event.getAggregateType())
+                                        && paymentResponse.paymentId()
+                                        .equals(event.getAggregateId())
+                        )
+                        .toList();
+
+        assertEquals(1, paymentEvents.size());
+
+        OutboxEvent event = paymentEvents.get(0);
+
+        assertEquals("PAYMENT_FAILED", event.getEventType());
+        assertEquals(paymentResponse.paymentId(), event.getAggregateId());
+
+        assertEquals(
+                paymentResponse.paymentId().longValue(),
+                event.getPayload().get("paymentId").asLong()
+        );
+        assertEquals(
+                orderResponse.orderId().longValue(),
+                event.getPayload().get("orderId").asLong()
+        );
+        assertEquals(
+                user.getId().longValue(),
+                event.getPayload().get("userId").asLong()
+        );
+        assertEquals(
+                "FAILED",
+                event.getPayload().get("status").asString()
+        );
+        assertEquals(
+                "Simulated payment failure",
+                event.getPayload().get("failureReason").asString()
         );
     }
 

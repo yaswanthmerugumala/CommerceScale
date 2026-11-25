@@ -6,6 +6,7 @@ import com.commercescale.order.entity.Order;
 import com.commercescale.order.entity.OrderItem;
 import com.commercescale.order.entity.OrderStatus;
 import com.commercescale.order.repository.OrderRepository;
+import com.commercescale.outbox.service.OutboxEventService;
 import com.commercescale.payment.dto.PaymentResponse;
 import com.commercescale.payment.entity.Payment;
 import com.commercescale.payment.repository.PaymentRepository;
@@ -14,6 +15,8 @@ import jakarta.persistence.EntityNotFoundException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -24,6 +27,8 @@ public class PaymentService {
     private final PaymentRepository paymentRepository;
     private final ReservationService reservationService;
     private final SimulatedPaymentProvider paymentProvider;
+    private final OutboxEventService outboxEventService;
+    private final ObjectMapper objectMapper;
     private final boolean simulateFailure;
 
     public PaymentService(
@@ -31,6 +36,8 @@ public class PaymentService {
             PaymentRepository paymentRepository,
             ReservationService reservationService,
             SimulatedPaymentProvider paymentProvider,
+            OutboxEventService outboxEventService,
+            ObjectMapper objectMapper,
             @Value("${app.payment.simulate-failure:false}")
             boolean simulateFailure
     ) {
@@ -38,6 +45,8 @@ public class PaymentService {
         this.paymentRepository = paymentRepository;
         this.reservationService = reservationService;
         this.paymentProvider = paymentProvider;
+        this.outboxEventService = outboxEventService;
+        this.objectMapper = objectMapper;
         this.simulateFailure = simulateFailure;
     }
 
@@ -138,6 +147,8 @@ public class PaymentService {
 
             paymentRepository.saveAndFlush(payment);
 
+            recordPaymentEvent(payment, "PAYMENT_FAILED");
+
             return toResponse(payment);
         }
 
@@ -153,6 +164,8 @@ public class PaymentService {
 
             paymentRepository.saveAndFlush(payment);
 
+            recordPaymentEvent(payment, "PAYMENT_FAILED");
+
             return toResponse(payment);
         }
 
@@ -162,7 +175,43 @@ public class PaymentService {
 
         paymentRepository.saveAndFlush(payment);
 
+        recordPaymentEvent(payment, "PAYMENT_SUCCEEDED");
+
         return toResponse(payment);
+    }
+
+    private void recordPaymentEvent(
+            Payment payment,
+            String eventType
+    ) {
+        ObjectNode payload = objectMapper.createObjectNode();
+
+        payload.put("paymentId", payment.getId());
+        payload.put("orderId", payment.getOrder().getId());
+        payload.put("userId", payment.getOrder().getUser().getId());
+        payload.put("amount", payment.getAmount());
+        payload.put("status", payment.getStatus().name());
+
+        if (payment.getProviderReference() != null) {
+            payload.put(
+                    "providerReference",
+                    payment.getProviderReference()
+            );
+        }
+
+        if (payment.getFailureReason() != null) {
+            payload.put(
+                    "failureReason",
+                    payment.getFailureReason()
+            );
+        }
+
+        outboxEventService.recordEvent(
+                "PAYMENT",
+                payment.getId(),
+                eventType,
+                payload
+        );
     }
 
     private PaymentResponse toResponse(Payment payment) {

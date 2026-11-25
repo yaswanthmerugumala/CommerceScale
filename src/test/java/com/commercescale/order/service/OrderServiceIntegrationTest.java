@@ -12,10 +12,12 @@ import com.commercescale.inventory.repository.ReservationRepository;
 import com.commercescale.order.dto.OrderResponse;
 import com.commercescale.order.entity.Order;
 import com.commercescale.order.repository.OrderRepository;
+import com.commercescale.outbox.repository.OutboxEventRepository;
 import jakarta.persistence.EntityNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -25,7 +27,6 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -93,32 +94,31 @@ class OrderServiceIntegrationTest {
     @Autowired
     private OrderRepository orderRepository;
 
+    @Autowired
+    private OutboxEventRepository outboxEventRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     @Test
     void checkoutShouldPersistOrderReserveInventoryAndClearCart() {
 
-        // Arrange
         User user = createUser();
-
         Product product = createProduct();
-
         Inventory inventory = createInventory(product, 10);
 
         cartService.addItem(user.getId(), product.getId(), 2);
 
-        // Act
         OrderResponse response =
                 orderService.checkout(user.getId());
 
-        // Assert: order was created.
         assertNotNull(response.orderId());
         assertEquals(1, response.items().size());
-
         assertEquals(
                 new BigDecimal("200.00"),
                 response.totalAmount()
         );
 
-        // Assert: order and order item were persisted.
         Order persistedOrder = orderRepository
                 .findById(response.orderId())
                 .orElseThrow();
@@ -134,7 +134,6 @@ class OrderServiceIntegrationTest {
         assertEquals(1, retrievedOrder.items().size());
         assertEquals(2, retrievedOrder.items().get(0).quantity());
 
-        // Assert: inventory moved from available to reserved.
         Inventory updatedInventory = inventoryRepository
                 .findByProductId(product.getId())
                 .orElseThrow();
@@ -142,7 +141,6 @@ class OrderServiceIntegrationTest {
         assertEquals(8, updatedInventory.getAvailableQuantity());
         assertEquals(2, updatedInventory.getReservedQuantity());
 
-        // Assert: reservation was persisted.
         assertEquals(
                 1,
                 reservationRepository
@@ -150,14 +148,12 @@ class OrderServiceIntegrationTest {
                         .size()
         );
 
-        // Assert: cart was cleared in the database.
         assertTrue(cartService.getCart(user.getId()).isEmpty());
     }
 
     @Test
     void checkoutShouldRollbackAllChangesWhenLaterReservationFails() {
 
-        // Arrange
         User user = createUser();
 
         Product firstProduct = createProduct();
@@ -183,16 +179,13 @@ class OrderServiceIntegrationTest {
 
         long ordersBefore = orderRepository.count();
 
-        // Act
         assertThrows(
                 IllegalArgumentException.class,
                 () -> orderService.checkout(user.getId())
         );
 
-        // Assert: no order was persisted.
         assertEquals(ordersBefore, orderRepository.count());
 
-        // Assert: the first reservation was rolled back.
         Inventory firstInventoryAfter = inventoryRepository
                 .findByProductId(firstProduct.getId())
                 .orElseThrow();
@@ -213,7 +206,6 @@ class OrderServiceIntegrationTest {
                         .isEmpty()
         );
 
-        // Assert: the second product remains unchanged.
         Inventory secondInventoryAfter = inventoryRepository
                 .findByProductId(secondProduct.getId())
                 .orElseThrow();
@@ -234,7 +226,6 @@ class OrderServiceIntegrationTest {
                         .isEmpty()
         );
 
-        // Assert: cart items remain available for retry.
         assertEquals(
                 2,
                 cartService.getCart(user.getId()).size()
@@ -242,9 +233,77 @@ class OrderServiceIntegrationTest {
     }
 
     @Test
+    void checkoutShouldRollbackAllChangesWhenOutboxEventInsertFails() {
+
+        User user = createUser();
+        Product product = createProduct();
+        Inventory inventory = createInventory(product, 10);
+
+        cartService.addItem(user.getId(), product.getId(), 2);
+
+        long ordersBefore = orderRepository.count();
+        long reservationsBefore = reservationRepository.count();
+        long outboxEventsBefore = outboxEventRepository.count();
+
+        jdbcTemplate.execute("""
+                ALTER TABLE outbox_events
+                ADD CONSTRAINT chk_test_reject_order_created
+                CHECK (
+                    event_type <> 'ORDER_CREATED'
+                    OR payload->>'userId' IS DISTINCT FROM '%s'
+                )
+                """.formatted(user.getId()));
+
+        try {
+            assertThrows(
+                    RuntimeException.class,
+                    () -> orderService.checkout(user.getId())
+            );
+        } finally {
+            jdbcTemplate.execute("""
+                    ALTER TABLE outbox_events
+                    DROP CONSTRAINT chk_test_reject_order_created
+                    """);
+        }
+
+        // The order transaction must have rolled back.
+        assertEquals(ordersBefore, orderRepository.count());
+
+        // The inventory reservation must have rolled back.
+        Inventory inventoryAfter = inventoryRepository
+                .findByProductId(product.getId())
+                .orElseThrow();
+
+        assertEquals(10, inventoryAfter.getAvailableQuantity());
+        assertEquals(0, inventoryAfter.getReservedQuantity());
+
+        assertEquals(
+                reservationsBefore,
+                reservationRepository.count()
+        );
+
+        assertTrue(
+                reservationRepository
+                        .findAllByInventoryId(inventory.getId())
+                        .isEmpty()
+        );
+
+        // The failed outbox event must not remain.
+        assertEquals(
+                outboxEventsBefore,
+                outboxEventRepository.count()
+        );
+
+        // The cart must remain available for retry.
+        assertEquals(
+                1,
+                cartService.getCart(user.getId()).size()
+        );
+    }
+
+    @Test
     void customerShouldNotRetrieveAnotherUsersOrder() {
 
-        // Arrange
         User firstUser = createUser();
         User secondUser = createUser();
 
@@ -261,7 +320,6 @@ class OrderServiceIntegrationTest {
         OrderResponse response =
                 orderService.checkout(firstUser.getId());
 
-        // Act and Assert
         assertThrows(
                 EntityNotFoundException.class,
                 () -> orderService.getOrder(

@@ -16,9 +16,13 @@ import com.commercescale.order.dto.OrderResponse;
 import com.commercescale.order.entity.Order;
 import com.commercescale.order.entity.OrderItem;
 import com.commercescale.order.repository.OrderRepository;
+import com.commercescale.outbox.service.OutboxEventService;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -31,6 +35,8 @@ public class OrderService {
     private final OrderRepository orderRepository;
     private final ProductRepository productRepository;
     private final ReservationRepository reservationRepository;
+    private final OutboxEventService outboxEventService;
+    private final ObjectMapper objectMapper;
 
     public OrderService(
             CartService cartService,
@@ -38,7 +44,9 @@ public class OrderService {
             ReservationService reservationService,
             OrderRepository orderRepository,
             ProductRepository productRepository,
-            ReservationRepository reservationRepository
+            ReservationRepository reservationRepository,
+            OutboxEventService outboxEventService,
+            ObjectMapper objectMapper
     ) {
         this.cartService = cartService;
         this.userRepository = userRepository;
@@ -46,6 +54,8 @@ public class OrderService {
         this.orderRepository = orderRepository;
         this.productRepository = productRepository;
         this.reservationRepository = reservationRepository;
+        this.outboxEventService = outboxEventService;
+        this.objectMapper = objectMapper;
     }
 
     @Transactional
@@ -118,11 +128,70 @@ public class OrderService {
         // Step 5: Save the order and its items.
         Order savedOrder = orderRepository.save(order);
 
-        // Step 6: Clear the cart after successful order creation.
+        // Step 6: Record the order-created event.
+        // This joins the current checkout transaction.
+        outboxEventService.recordEvent(
+                "ORDER",
+                savedOrder.getId(),
+                "ORDER_CREATED",
+                createOrderCreatedPayload(savedOrder)
+        );
+
+        // Step 7: Clear the cart after successful order creation.
         cartService.clearCart(userId);
 
-        // Step 7: Return the order response.
+        // Step 8: Return the order response.
         return mapToOrderResponse(savedOrder);
+    }
+
+    // Build the JSON payload for the ORDER_CREATED event.
+    private ObjectNode createOrderCreatedPayload(Order order) {
+
+        ObjectNode payload = objectMapper.createObjectNode();
+
+        payload.put("orderId", order.getId());
+        payload.put("userId", order.getUser().getId());
+        payload.put("status", order.getStatus().name());
+        payload.put("totalAmount", order.getTotalAmount());
+
+        ArrayNode items = payload.putArray("items");
+
+        for (OrderItem item : order.getItems()) {
+
+            ObjectNode itemPayload = items.addObject();
+
+            itemPayload.put(
+                    "productId",
+                    item.getProduct().getId()
+            );
+
+            itemPayload.put(
+                    "productName",
+                    item.getProductName()
+            );
+
+            itemPayload.put(
+                    "sku",
+                    item.getSku()
+            );
+
+            itemPayload.put(
+                    "unitPrice",
+                    item.getUnitPrice()
+            );
+
+            itemPayload.put(
+                    "quantity",
+                    item.getQuantity()
+            );
+
+            itemPayload.put(
+                    "lineTotal",
+                    item.getLineTotal()
+            );
+        }
+
+        return payload;
     }
 
     // Retrieve all orders belonging to a customer.
