@@ -88,6 +88,7 @@ public class NotificationProcessor {
         switch (inbox.getEventType()) {
             case "ORDER_CREATED" ->
                     emailProvider.send(
+                            inbox.getEventId(),
                             recipient,
                             "Order received",
                             "Your order " + orderId + " has been received."
@@ -95,6 +96,7 @@ public class NotificationProcessor {
 
             case "PAYMENT_SUCCEEDED" ->
                     emailProvider.send(
+                            inbox.getEventId(),
                             recipient,
                             "Payment successful",
                             "Payment for order " + orderId + " was successful."
@@ -102,6 +104,7 @@ public class NotificationProcessor {
 
             case "PAYMENT_FAILED" ->
                     emailProvider.send(
+                            inbox.getEventId(),
                             recipient,
                             "Payment failed",
                             "Payment for order " + orderId + " failed."

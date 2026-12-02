@@ -65,6 +65,9 @@ class NotificationProcessorTest {
         lenient().when(inboxRepository.findByEventId(eventId))
                 .thenReturn(Optional.of(inbox));
 
+        lenient().when(inbox.getEventId())
+                .thenReturn(eventId);
+
         lenient().when(inbox.getStatus())
                 .thenReturn(NotificationStatus.PROCESSING);
 
@@ -113,6 +116,7 @@ class NotificationProcessorTest {
         processor.processClaim(claim);
 
         verify(emailProvider).send(
+                eventId,
                 "customer@example.com",
                 "Order received",
                 "Your order 12345 has been received."
@@ -131,6 +135,7 @@ class NotificationProcessorTest {
         processor.processClaim(claim);
 
         verify(emailProvider).send(
+                eventId,
                 "customer@example.com",
                 "Payment successful",
                 "Payment for order 12345 was successful."
@@ -146,6 +151,7 @@ class NotificationProcessorTest {
         processor.processClaim(claim);
 
         verify(emailProvider).send(
+                eventId,
                 "customer@example.com",
                 "Payment failed",
                 "Payment for order 12345 failed."
@@ -158,7 +164,12 @@ class NotificationProcessorTest {
     void providerFailureShouldScheduleRetry() {
         doThrow(new RuntimeException("Email provider unavailable"))
                 .when(emailProvider)
-                .send(anyString(), anyString(), anyString());
+                .send(
+                        any(UUID.class),
+                        anyString(),
+                        anyString(),
+                        anyString()
+                );
 
         processor.processClaim(claim);
 
@@ -180,7 +191,10 @@ class NotificationProcessorTest {
         processor.processClaim(claim);
 
         verify(emailProvider, never()).send(
-                anyString(), anyString(), anyString()
+                any(UUID.class),
+                anyString(),
+                anyString(),
+                anyString()
         );
 
         verify(claimService).recordFailure(
@@ -199,7 +213,10 @@ class NotificationProcessorTest {
         processor.processClaim(claim);
 
         verify(emailProvider, never()).send(
-                anyString(), anyString(), anyString()
+                any(UUID.class),
+                anyString(),
+                anyString(),
+                anyString()
         );
 
         verify(claimService).recordFailure(
@@ -218,7 +235,10 @@ class NotificationProcessorTest {
         processor.processClaim(claim);
 
         verify(emailProvider, never()).send(
-                anyString(), anyString(), anyString()
+                any(UUID.class),
+                anyString(),
+                anyString(),
+                anyString()
         );
 
         verify(claimService, never()).isClaimValid(any(), any());
@@ -236,7 +256,10 @@ class NotificationProcessorTest {
         processor.processClaim(claim);
 
         verify(emailProvider, never()).send(
-                anyString(), anyString(), anyString()
+                any(UUID.class),
+                anyString(),
+                anyString(),
+                anyString()
         );
 
         verify(claimService).isClaimValid(eventId, claimToken);
@@ -254,7 +277,10 @@ class NotificationProcessorTest {
         processor.processClaim(claim);
 
         verify(emailProvider).send(
-                anyString(), anyString(), anyString()
+                eq(eventId),
+                anyString(),
+                anyString(),
+                anyString()
         );
 
         verify(claimService).recordFailure(
