@@ -7,6 +7,7 @@ import com.commercescale.identity.service.CurrentUserService;
 import com.commercescale.order.dto.OrderResponse;
 import com.commercescale.order.entity.OrderStatus;
 import com.commercescale.order.service.OrderService;
+import com.commercescale.AbstractPostgresIntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -25,7 +26,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 @SpringBootTest
 @AutoConfigureMockMvc
-class OrderControllerTest {
+class OrderControllerTest extends AbstractPostgresIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;

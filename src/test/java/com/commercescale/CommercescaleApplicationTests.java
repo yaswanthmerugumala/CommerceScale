@@ -1,13 +1,13 @@
+
 package com.commercescale;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 
 @SpringBootTest
-class CommercescaleApplicationTests {
+class CommercescaleApplicationTests extends AbstractPostgresIntegrationTest {
 
-	@Test
-	void contextLoads() {
-	}
-
+    @Test
+    void contextLoads() {
+    }
 }

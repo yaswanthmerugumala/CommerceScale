@@ -200,25 +200,22 @@ class NotificationAdminControllerIntegrationTest {
     }
 
     @Test
-    void auditFailureShouldRollbackNotificationRetry() {
-
+    void auditFailureShouldRollbackNotificationRetry() throws Exception {
         UUID eventId = createFailedNotification();
-
-        // This user ID intentionally does not exist in app_users.
         Long nonexistentUserId = 999999999L;
 
-        assertThrows(Exception.class, () ->
-                mockMvc.perform(post(
-                                "/api/v1/admin/notifications/{eventId}/retry",
-                                eventId
-                        )
-                                .with(adminJwt(
-                                        nonexistentUserId,
-                                        "missing-user@example.com"
-                                ))
-                                .contentType(MediaType.APPLICATION_JSON))
-                        .andReturn()
-        );
+        mockMvc.perform(post(
+                        "/api/v1/admin/notifications/{eventId}/retry",
+                        eventId
+                )
+                        .with(adminJwt(
+                                nonexistentUserId,
+                                "missing-user@example.com"
+                        ))
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message")
+                        .value("An unexpected error occurred"));
 
         String status = jdbcTemplate.queryForObject(
                 "SELECT status FROM notification_inbox WHERE event_id = ?",

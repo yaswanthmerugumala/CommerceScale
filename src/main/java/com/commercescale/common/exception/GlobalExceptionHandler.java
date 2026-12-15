@@ -11,6 +11,8 @@ import com.commercescale.inventory.service.InventoryAlreadyExistsException;
 import com.commercescale.inventory.service.InventoryProductNotFoundException;
 import com.commercescale.inventory.service.InvalidReservationStateException;
 import jakarta.persistence.EntityNotFoundException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -24,139 +26,115 @@ import java.util.Map;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
+    private static final Logger LOGGER =
+            LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ApiError> handleIllegalArgument(
             IllegalArgumentException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.BAD_REQUEST.value(),
+        return buildResponse(
+                HttpStatus.BAD_REQUEST,
                 "Bad Request",
                 exception.getMessage(),
                 null
         );
-
-        return ResponseEntity.badRequest().body(error);
     }
 
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<ApiError> handleIllegalState(
             IllegalStateException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.CONFLICT.value(),
+        return buildResponse(
+                HttpStatus.CONFLICT,
                 "Conflict",
                 exception.getMessage(),
                 null
         );
-
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
     }
 
     @ExceptionHandler(EmailAlreadyExistsException.class)
     public ResponseEntity<ApiError> handleEmailAlreadyExists(
             EmailAlreadyExistsException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.CONFLICT.value(),
+        return buildResponse(
+                HttpStatus.CONFLICT,
                 "Conflict",
                 exception.getMessage(),
                 null
         );
-
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
     }
 
     @ExceptionHandler(DuplicateProductSkuException.class)
     public ResponseEntity<ApiError> handleDuplicateProductSku(
             DuplicateProductSkuException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.CONFLICT.value(),
+        return buildResponse(
+                HttpStatus.CONFLICT,
                 "Conflict",
                 exception.getMessage(),
                 null
         );
-
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
     }
 
     @ExceptionHandler(InventoryAlreadyExistsException.class)
     public ResponseEntity<ApiError> handleInventoryAlreadyExists(
             InventoryAlreadyExistsException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.CONFLICT.value(),
+        return buildResponse(
+                HttpStatus.CONFLICT,
                 "Conflict",
                 exception.getMessage(),
                 null
         );
-
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
     }
 
     @ExceptionHandler(InvalidReservationStateException.class)
     public ResponseEntity<ApiError> handleInvalidReservationState(
             InvalidReservationStateException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.CONFLICT.value(),
+        return buildResponse(
+                HttpStatus.CONFLICT,
                 "Conflict",
                 exception.getMessage(),
                 null
         );
-
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(error);
     }
 
     @ExceptionHandler(ProductNotFoundException.class)
     public ResponseEntity<ApiError> handleProductNotFound(
             ProductNotFoundException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.NOT_FOUND.value(),
+        return buildResponse(
+                HttpStatus.NOT_FOUND,
                 "Not Found",
                 exception.getMessage(),
                 null
         );
-
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(error);
     }
 
     @ExceptionHandler(InventoryProductNotFoundException.class)
     public ResponseEntity<ApiError> handleInventoryProductNotFound(
             InventoryProductNotFoundException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.NOT_FOUND.value(),
+        return buildResponse(
+                HttpStatus.NOT_FOUND,
                 "Not Found",
                 exception.getMessage(),
                 null
         );
-
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(error);
     }
 
     @ExceptionHandler(EntityNotFoundException.class)
     public ResponseEntity<ApiError> handleEntityNotFound(
             EntityNotFoundException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.NOT_FOUND.value(),
+        return buildResponse(
+                HttpStatus.NOT_FOUND,
                 "Not Found",
                 exception.getMessage(),
                 null
         );
-
-        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(error);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -172,30 +150,24 @@ public class GlobalExceptionHandler {
                 )
         );
 
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.BAD_REQUEST.value(),
+        return buildResponse(
+                HttpStatus.BAD_REQUEST,
                 "Validation Failed",
                 "Please check the submitted fields",
                 validationErrors
         );
-
-        return ResponseEntity.badRequest().body(error);
     }
 
     @ExceptionHandler(InvalidCredentialsException.class)
     public ResponseEntity<ApiError> handleInvalidCredentials(
             InvalidCredentialsException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.UNAUTHORIZED.value(),
+        return buildResponse(
+                HttpStatus.UNAUTHORIZED,
                 "Unauthorized",
                 exception.getMessage(),
                 null
         );
-
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(error);
     }
 
     @ExceptionHandler({
@@ -205,15 +177,43 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiError> handleInvalidRefreshToken(
             RuntimeException exception
     ) {
-        ApiError error = new ApiError(
-                Instant.now(),
-                HttpStatus.UNAUTHORIZED.value(),
+        return buildResponse(
+                HttpStatus.UNAUTHORIZED,
                 "Unauthorized",
                 "Invalid or expired refresh token",
                 null
         );
+    }
 
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(error);
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ApiError> handleUnexpectedException(
+            Exception exception
+    ) {
+        LOGGER.error("Unexpected error while processing request", exception);
+
+        return buildResponse(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                "An unexpected error occurred",
+                null
+        );
+    }
+
+    private ResponseEntity<ApiError> buildResponse(
+            HttpStatus status,
+            String error,
+            String message,
+            Map<String, String> fieldErrors
+    ) {
+        ApiError apiError = new ApiError(
+                Instant.now(),
+                status.value(),
+                error,
+                message,
+                fieldErrors
+        );
+
+        return ResponseEntity.status(status).body(apiError);
     }
 
     public record ApiError(
