@@ -3,9 +3,11 @@ package com.commercescale.identity.security;
 
 import org.springframework.stereotype.Component;
 
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 @Component
 public class LoginRateLimiter {
@@ -22,8 +24,18 @@ public class LoginRateLimiter {
 
     private final Object capacityLock = new Object();
 
+    private final LongSupplier nanoTime;
+
+    public LoginRateLimiter() {
+        this(System::nanoTime);
+    }
+
+    LoginRateLimiter(LongSupplier nanoTime) {
+        this.nanoTime = Objects.requireNonNull(nanoTime);
+    }
+
     public RateLimitResult checkLimit(String clientIp) {
-        long now = System.nanoTime();
+        long now = nanoTime.getAsLong();
 
         if (requestCounter.incrementAndGet() % CLEANUP_INTERVAL == 0) {
             cleanupExpiredEntries(now);

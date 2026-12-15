@@ -1,14 +1,18 @@
 
 package com.commercescale.config;
 
+import com.commercescale.AbstractPostgresIntegrationTest;
 import com.commercescale.identity.entity.User;
+import com.commercescale.identity.entity.UserRole;
+import com.commercescale.identity.security.JwtService;
 import com.commercescale.identity.service.LoginService;
 import com.commercescale.identity.service.RegistrationService;
-import com.commercescale.AbstractPostgresIntegrationTest;
+import com.commercescale.notification.service.NotificationAdminService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.data.domain.Page;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -29,11 +33,17 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
     @Autowired
     private MockMvc mockMvc;
 
+    @Autowired
+    private JwtService jwtService;
+
     @MockitoBean
     private RegistrationService registrationService;
 
     @MockitoBean
     private LoginService loginService;
+
+    @MockitoBean
+    private NotificationAdminService notificationAdminService;
 
     @Test
     void shouldAllowPublicRegistrationEndpoint() throws Exception {
@@ -121,7 +131,6 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
 
         String testIp = "198.51.100.25";
 
-        // First five requests should be allowed.
         for (int i = 0; i < 5; i++) {
             mockMvc.perform(post("/api/v1/auth/login")
                             .with(request -> {
@@ -133,7 +142,6 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
                     .andExpect(status().isOk());
         }
 
-        // Sixth request should be rejected.
         mockMvc.perform(post("/api/v1/auth/login")
                         .with(request -> {
                             request.setRemoteAddr(testIp);
@@ -142,7 +150,8 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(loginRequest))
                 .andExpect(status().isTooManyRequests())
-                .andExpect(header().exists("Retry-After"));    }
+                .andExpect(header().exists("Retry-After"));
+    }
 
     @Test
     void shouldRejectUnauthenticatedRequestsToPrivateEndpoints()
@@ -187,5 +196,98 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
 
         mockMvc.perform(get("/actuator/health"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void shouldRejectUnauthenticatedAdminRequests()
+            throws Exception {
+
+        mockMvc.perform(get("/api/v1/admin/notifications/failed"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldRejectCustomerAccessToAdminEndpoints()
+            throws Exception {
+
+        String customerToken = jwtService.generateAccessToken(
+                100L,
+                "customer@example.com",
+                UserRole.CUSTOMER
+        );
+
+        mockMvc.perform(get("/api/v1/admin/notifications/failed")
+                        .header(
+                                "Authorization",
+                                "Bearer " + customerToken
+                        ))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void shouldAllowAdminAccessToAdminEndpoints()
+            throws Exception {
+
+        String adminToken = jwtService.generateAccessToken(
+                200L,
+                "admin@example.com",
+                UserRole.ADMIN
+        );
+
+        when(notificationAdminService.getFailedNotifications(0, 20))
+                .thenReturn(Page.empty());
+
+        mockMvc.perform(get("/api/v1/admin/notifications/failed")
+                        .header(
+                                "Authorization",
+                                "Bearer " + adminToken
+                        ))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void shouldNotAllowForwardedHeaderToBypassRateLimit()
+            throws Exception {
+
+        when(loginService.login(any()))
+                .thenReturn(new LoginService.LoginResponse(
+                        "test-access-token",
+                        "test-refresh-token",
+                        "Bearer",
+                        900,
+                        Instant.parse("2026-12-20T00:00:00Z")
+                ));
+
+        String loginRequest = """
+            {
+                "email": "security@example.com",
+                "password": "SecurePass123"
+            }
+            """;
+
+        String actualIp = "198.51.100.75";
+
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(post("/api/v1/auth/login")
+                            .with(request -> {
+                                request.setRemoteAddr(actualIp);
+                                return request;
+                            })
+                            .header("X-Forwarded-For", "203.0.113." + (i + 1))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(loginRequest))
+                    .andExpect(status().isOk());
+        }
+
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .with(request -> {
+                            request.setRemoteAddr(actualIp);
+                            return request;
+                        })
+                        .header("X-Forwarded-For", "203.0.113.99")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginRequest))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"));
     }
 }

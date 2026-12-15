@@ -9,6 +9,8 @@ import com.commercescale.identity.service.EmailAlreadyExistsException;
 import com.commercescale.identity.service.LoginService;
 import com.commercescale.identity.service.RefreshTokenService;
 import com.commercescale.identity.service.RegistrationService;
+import com.commercescale.identity.service.InvalidRefreshTokenException;
+import com.commercescale.identity.service.RefreshTokenReuseException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -210,6 +212,84 @@ class AuthControllerTest {
 
         verifyNoInteractions(loginService);
     }
+
+
+    // REFRESH TOKEN TESTS
+
+    @Test
+    void shouldRefreshTokensSuccessfully() throws Exception {
+
+        Instant expiry = Instant.parse("2027-01-14T00:00:00Z");
+
+        when(loginService.refresh("old-refresh-token"))
+                .thenReturn(new LoginService.RefreshResponse(
+                        "new-access-token",
+                        "new-refresh-token",
+                        "Bearer",
+                        900,
+                        expiry
+                ));
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "refreshToken": "old-refresh-token"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.accessToken")
+                        .value("new-access-token"))
+                .andExpect(jsonPath("$.refreshToken")
+                        .value("new-refresh-token"))
+                .andExpect(jsonPath("$.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.expiresIn").value(900))
+                .andExpect(jsonPath("$.refreshTokenExpiresAt")
+                        .value("2027-01-14T00:00:00Z"));
+
+        verify(loginService).refresh("old-refresh-token");
+    }
+
+    @Test
+    void shouldRejectInvalidRefreshToken() throws Exception {
+
+        when(loginService.refresh("invalid-refresh-token"))
+                .thenThrow(new InvalidRefreshTokenException());
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "refreshToken": "invalid-refresh-token"
+                                }
+                                """))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.message")
+                        .value("Invalid or expired refresh token"));
+
+        verify(loginService).refresh("invalid-refresh-token");
+    }
+
+    @Test
+    void shouldRejectReusedRefreshToken() throws Exception {
+
+        when(loginService.refresh("reused-refresh-token"))
+                .thenThrow(new RefreshTokenReuseException());
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "refreshToken": "reused-refresh-token"
+                                }
+                                """))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.message")
+                        .value("Invalid or expired refresh token"));
+
+        verify(loginService).refresh("reused-refresh-token");
+    }
+
 
     // LOGOUT TESTS
 

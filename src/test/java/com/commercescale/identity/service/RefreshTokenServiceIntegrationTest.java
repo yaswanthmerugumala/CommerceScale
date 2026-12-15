@@ -325,4 +325,58 @@ class RefreshTokenServiceIntegrationTest {
                 "Other users' sessions must remain active"
         );
     }
+
+    @Test
+    void revokeAllRefreshTokens_shouldMakeExistingTokensUnusable() {
+
+        User user = createUser("logout-all-rejection");
+
+        RefreshTokenService.IssuedRefreshToken issued =
+                refreshTokenService.createRefreshToken(user);
+
+        refreshTokenService.revokeAllRefreshTokens(user.getId());
+
+        assertThrows(
+                RefreshTokenReuseException.class,
+                () -> refreshTokenService.rotateRefreshToken(issued.token())
+        );
+    }
+
+    @Test
+    void reusingOneFamily_shouldNotRevokeAnotherFamily() {
+
+        User user = createUser("family-isolation");
+
+        RefreshTokenService.IssuedRefreshToken firstFamily =
+                refreshTokenService.createRefreshToken(user);
+
+        RefreshTokenService.IssuedRefreshToken secondFamily =
+                refreshTokenService.createRefreshToken(user);
+
+        // Rotate the first family, leaving its replacement active.
+        refreshTokenService.rotateRefreshToken(firstFamily.token());
+
+        // Reusing the original token triggers reuse detection.
+        assertThrows(
+                RefreshTokenReuseException.class,
+                () -> refreshTokenService.rotateRefreshToken(firstFamily.token())
+        );
+
+        // The independent second family must remain active.
+        List<RefreshToken> activeTokens =
+                refreshTokenRepository.findAllByUserIdAndRevokedAtIsNull(
+                        user.getId()
+                );
+
+        assertEquals(
+                1,
+                activeTokens.size(),
+                "The independent refresh-token family must remain active"
+        );
+
+        assertDoesNotThrow(
+                () -> refreshTokenService.rotateRefreshToken(secondFamily.token())
+        );
+    }
+
 }
