@@ -5,8 +5,10 @@ import com.commercescale.identity.entity.RefreshToken;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.List;
@@ -64,5 +66,31 @@ public interface RefreshTokenRepository
 
     List<RefreshToken> findAllByUserIdAndRevokedAtIsNull(Long userId);
 
-    List<RefreshToken> findAllByExpiresAtBefore(Instant now);
+    /**
+     * Deletes one bounded batch of refresh tokens whose expiry and,
+     * when present, revocation timestamps are older than the cutoff.
+     *
+     * SKIP LOCKED allows multiple application instances to process
+     * separate batches without waiting for each other's row locks.
+     */
+    @Modifying
+    @Transactional
+    @Query(value = """
+            WITH candidates AS (
+                SELECT id
+                FROM refresh_tokens
+                WHERE expires_at < :cutoff
+                  AND (revoked_at IS NULL OR revoked_at < :cutoff)
+                ORDER BY expires_at
+                LIMIT :batchSize
+                FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM refresh_tokens rt
+            USING candidates c
+            WHERE rt.id = c.id
+            """, nativeQuery = true)
+    int deleteExpiredTokensBatch(
+            @Param("cutoff") Instant cutoff,
+            @Param("batchSize") int batchSize
+    );
 }

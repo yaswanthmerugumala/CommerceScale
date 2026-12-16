@@ -8,13 +8,21 @@ import com.commercescale.identity.repository.UserRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -53,10 +61,16 @@ class RefreshTokenServiceIntegrationTest {
     private RefreshTokenService refreshTokenService;
 
     @Autowired
+    private RefreshTokenCleanupService cleanupService;
+
+    @Autowired
     private UserRepository userRepository;
 
     @Autowired
     private RefreshTokenRepository refreshTokenRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     private User createUser(String prefix) {
         return userRepository.saveAndFlush(
@@ -65,6 +79,21 @@ class RefreshTokenServiceIntegrationTest {
                         "test-password-hash"
                 )
         );
+    }
+
+    private String hashForTest(String rawToken) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+
+            return HexFormat.of().formatHex(
+                    digest.digest(
+                            rawToken.getBytes(StandardCharsets.UTF_8)
+                    )
+            );
+
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 
     @Test
@@ -287,7 +316,6 @@ class RefreshTokenServiceIntegrationTest {
         User user = createUser("logout-all");
         User anotherUser = createUser("unaffected-user");
 
-        // Each call creates a separate refresh-token family.
         refreshTokenService.createRefreshToken(user);
         refreshTokenService.createRefreshToken(user);
         refreshTokenService.createRefreshToken(user);
@@ -353,16 +381,13 @@ class RefreshTokenServiceIntegrationTest {
         RefreshTokenService.IssuedRefreshToken secondFamily =
                 refreshTokenService.createRefreshToken(user);
 
-        // Rotate the first family, leaving its replacement active.
         refreshTokenService.rotateRefreshToken(firstFamily.token());
 
-        // Reusing the original token triggers reuse detection.
         assertThrows(
                 RefreshTokenReuseException.class,
                 () -> refreshTokenService.rotateRefreshToken(firstFamily.token())
         );
 
-        // The independent second family must remain active.
         List<RefreshToken> activeTokens =
                 refreshTokenRepository.findAllByUserIdAndRevokedAtIsNull(
                         user.getId()
@@ -379,4 +404,80 @@ class RefreshTokenServiceIntegrationTest {
         );
     }
 
+    @Test
+    void cleanupExpiredTokens_shouldDeleteOldTokensAndPreserveRecentAndActiveTokens() {
+
+        User user = createUser("cleanup");
+
+        RefreshTokenService.IssuedRefreshToken oldExpiredIssued =
+                refreshTokenService.createRefreshToken(user);
+
+        RefreshTokenService.IssuedRefreshToken recentRevokedIssued =
+                refreshTokenService.createRefreshToken(user);
+
+        RefreshTokenService.IssuedRefreshToken activeIssued =
+                refreshTokenService.createRefreshToken(user);
+
+        RefreshToken oldExpiredToken = refreshTokenRepository
+                .findByTokenHash(hashForTest(oldExpiredIssued.token()))
+                .orElseThrow();
+
+        RefreshToken recentRevokedToken = refreshTokenRepository
+                .findByTokenHash(hashForTest(recentRevokedIssued.token()))
+                .orElseThrow();
+
+        RefreshToken activeToken = refreshTokenRepository
+                .findByTokenHash(hashForTest(activeIssued.token()))
+                .orElseThrow();
+
+        Instant now = Instant.now();
+        Instant cutoff = now.minus(90, ChronoUnit.DAYS);
+
+        // Make the first token expired more than 90 days ago.
+        jdbcTemplate.update(
+                """
+                UPDATE refresh_tokens
+                SET expires_at = ?, revoked_at = NULL
+                WHERE id = ?
+                """,
+                Timestamp.from(cutoff.minus(1, ChronoUnit.DAYS)),
+                oldExpiredToken.getId()
+        );
+
+        // This token expired long ago but was revoked recently.
+        // Its recent revocation history must be retained.
+        jdbcTemplate.update(
+                """
+                UPDATE refresh_tokens
+                SET expires_at = ?, revoked_at = ?
+                WHERE id = ?
+                """,
+                Timestamp.from(cutoff.minus(1, ChronoUnit.DAYS)),
+                Timestamp.from(now),
+                recentRevokedToken.getId()
+        );
+
+        int deleted = cleanupService.cleanupExpiredTokens();
+
+        assertEquals(
+                1,
+                deleted,
+                "Only the old expired token should be deleted"
+        );
+
+        assertFalse(
+                refreshTokenRepository.existsById(oldExpiredToken.getId()),
+                "Old expired tokens should be deleted"
+        );
+
+        assertTrue(
+                refreshTokenRepository.existsById(recentRevokedToken.getId()),
+                "Recently revoked tokens should be retained"
+        );
+
+        assertTrue(
+                refreshTokenRepository.existsById(activeToken.getId()),
+                "Active tokens should be retained"
+        );
+    }
 }
