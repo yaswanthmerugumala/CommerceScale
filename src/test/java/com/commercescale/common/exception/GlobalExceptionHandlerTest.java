@@ -3,6 +3,7 @@ package com.commercescale.common.exception;
 
 import com.commercescale.catalog.service.ProductNotFoundException;
 import com.commercescale.catalog.service.ProductService;
+import com.commercescale.identity.repository.UserRepository;
 import com.commercescale.identity.security.LoginRateLimiter;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,6 +14,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -30,6 +32,9 @@ class GlobalExceptionHandlerTest {
 
     @MockitoBean
     private LoginRateLimiter loginRateLimiter;
+
+    @MockitoBean
+    private UserRepository userRepository;
 
     @Test
     void shouldReturn404WhenProductDoesNotExist() throws Exception {

@@ -3,6 +3,7 @@ package com.commercescale.identity.service;
 
 import com.commercescale.identity.entity.RefreshToken;
 import com.commercescale.identity.entity.User;
+import com.commercescale.identity.entity.UserStatus;
 import com.commercescale.identity.repository.RefreshTokenRepository;
 import com.commercescale.identity.repository.UserRepository;
 import org.junit.jupiter.api.Test;
@@ -433,7 +434,6 @@ class RefreshTokenServiceIntegrationTest {
         Instant now = Instant.now();
         Instant cutoff = now.minus(90, ChronoUnit.DAYS);
 
-        // Make the first token expired more than 90 days ago.
         jdbcTemplate.update(
                 """
                 UPDATE refresh_tokens
@@ -444,8 +444,6 @@ class RefreshTokenServiceIntegrationTest {
                 oldExpiredToken.getId()
         );
 
-        // This token expired long ago but was revoked recently.
-        // Its recent revocation history must be retained.
         jdbcTemplate.update(
                 """
                 UPDATE refresh_tokens
@@ -478,6 +476,82 @@ class RefreshTokenServiceIntegrationTest {
         assertTrue(
                 refreshTokenRepository.existsById(activeToken.getId()),
                 "Active tokens should be retained"
+        );
+    }
+
+    @Test
+    void inactiveUserRefresh_shouldRevokeAllActiveTokensAndRejectRotation() {
+
+        User user = createUser("inactive-refresh");
+
+        RefreshTokenService.IssuedRefreshToken firstToken =
+                refreshTokenService.createRefreshToken(user);
+
+        refreshTokenService.createRefreshToken(user);
+        refreshTokenService.createRefreshToken(user);
+
+        assertEquals(
+                3,
+                refreshTokenRepository
+                        .findAllByUserIdAndRevokedAtIsNull(user.getId())
+                        .size()
+        );
+
+        jdbcTemplate.update(
+                """
+                UPDATE app_users
+                SET status = ?
+                WHERE id = ?
+                """,
+                UserStatus.SUSPENDED.name(),
+                user.getId()
+        );
+
+        assertThrows(
+                InvalidRefreshTokenException.class,
+                () -> refreshTokenService.rotateRefreshToken(
+                        firstToken.token()
+                )
+        );
+
+        assertTrue(
+                refreshTokenRepository
+                        .findAllByUserIdAndRevokedAtIsNull(user.getId())
+                        .isEmpty(),
+                "All active refresh tokens must be revoked for an inactive account"
+        );
+    }
+
+    @Test
+    void disabledUserRefresh_shouldRejectRotationAndRevokeSessions() {
+
+        User user = createUser("disabled-refresh");
+
+        RefreshTokenService.IssuedRefreshToken issuedToken =
+                refreshTokenService.createRefreshToken(user);
+
+        jdbcTemplate.update(
+                """
+                UPDATE app_users
+                SET status = ?
+                WHERE id = ?
+                """,
+                UserStatus.DISABLED.name(),
+                user.getId()
+        );
+
+        assertThrows(
+                InvalidRefreshTokenException.class,
+                () -> refreshTokenService.rotateRefreshToken(
+                        issuedToken.token()
+                )
+        );
+
+        assertTrue(
+                refreshTokenRepository
+                        .findAllByUserIdAndRevokedAtIsNull(user.getId())
+                        .isEmpty(),
+                "Disabled users must have no active refresh tokens"
         );
     }
 }

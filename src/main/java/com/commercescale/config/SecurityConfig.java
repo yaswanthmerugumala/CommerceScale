@@ -1,6 +1,7 @@
 
 package com.commercescale.config;
 
+import com.commercescale.identity.security.DatabaseUserJwtAuthenticationConverter;
 import com.commercescale.identity.security.LoginRateLimitFilter;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -9,8 +10,6 @@ import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
-import org.springframework.security.oauth2.server.resource.authentication.JwtGrantedAuthoritiesConverter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
@@ -18,27 +17,19 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 public class SecurityConfig {
 
     private final LoginRateLimitFilter loginRateLimitFilter;
+    private final DatabaseUserJwtAuthenticationConverter jwtAuthenticationConverter;
 
-    public SecurityConfig(LoginRateLimitFilter loginRateLimitFilter) {
+    public SecurityConfig(
+            LoginRateLimitFilter loginRateLimitFilter,
+            DatabaseUserJwtAuthenticationConverter jwtAuthenticationConverter
+    ) {
         this.loginRateLimitFilter = loginRateLimitFilter;
+        this.jwtAuthenticationConverter = jwtAuthenticationConverter;
     }
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http)
             throws Exception {
-
-        JwtGrantedAuthoritiesConverter authoritiesConverter =
-                new JwtGrantedAuthoritiesConverter();
-
-        authoritiesConverter.setAuthoritiesClaimName("role");
-        authoritiesConverter.setAuthorityPrefix("ROLE_");
-
-        JwtAuthenticationConverter authenticationConverter =
-                new JwtAuthenticationConverter();
-
-        authenticationConverter.setJwtGrantedAuthoritiesConverter(
-                authoritiesConverter
-        );
 
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -62,7 +53,9 @@ public class SecurityConfig {
                 )
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .jwt(jwt -> jwt
-                                .jwtAuthenticationConverter(authenticationConverter)
+                                .jwtAuthenticationConverter(
+                                        jwtAuthenticationConverter
+                                )
                         )
                 );
 

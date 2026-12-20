@@ -3,6 +3,7 @@ package com.commercescale.identity.controller;
 
 import com.commercescale.identity.dto.CurrentUserResponse;
 import com.commercescale.identity.entity.User;
+import com.commercescale.identity.repository.UserRepository;
 import com.commercescale.identity.security.LoginRateLimiter;
 import com.commercescale.identity.service.CurrentUserService;
 import com.commercescale.identity.service.EmailAlreadyExistsException;
@@ -51,6 +52,9 @@ class AuthControllerTest {
 
     @MockitoBean
     private LoginRateLimiter loginRateLimiter;
+
+    @MockitoBean
+    private UserRepository userRepository;
 
     @BeforeEach
     void allowLoginRequests() {
@@ -213,7 +217,6 @@ class AuthControllerTest {
         verifyNoInteractions(loginService);
     }
 
-
     // REFRESH TOKEN TESTS
 
     @Test
@@ -289,7 +292,6 @@ class AuthControllerTest {
 
         verify(loginService).refresh("reused-refresh-token");
     }
-
 
     // LOGOUT TESTS
 

@@ -3,9 +3,10 @@ package com.commercescale.identity.service;
 
 import com.commercescale.identity.entity.RefreshToken;
 import com.commercescale.identity.entity.User;
+import com.commercescale.identity.entity.UserRole;
+import com.commercescale.identity.entity.UserStatus;
 import com.commercescale.identity.repository.RefreshTokenRepository;
 import com.commercescale.identity.repository.UserRepository;
-import com.commercescale.identity.entity.UserRole;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -42,7 +43,15 @@ public class RefreshTokenService {
     public IssuedRefreshToken createRefreshToken(User user) {
 
         User lockedUser = userRepository.findByIdForUpdate(user.getId())
-                .orElseThrow(() -> new IllegalStateException("User no longer exists"));
+                .orElseThrow(() ->
+                        new IllegalStateException("User no longer exists")
+                );
+
+        if (lockedUser.getStatus() != UserStatus.ACTIVE) {
+            throw new IllegalStateException(
+                    "Cannot create a refresh token for an inactive user"
+            );
+        }
 
         UUID familyId = UUID.randomUUID();
 
@@ -52,7 +61,12 @@ public class RefreshTokenService {
         return issueToken(lockedUser, familyId, expiresAt);
     }
 
-    @Transactional(noRollbackFor = RefreshTokenReuseException.class)
+    @Transactional(
+            noRollbackFor = {
+                    RefreshTokenReuseException.class,
+                    InactiveAccountRefreshException.class
+            }
+    )
     public RotatedRefreshToken rotateRefreshToken(String rawToken) {
 
         if (rawToken == null || rawToken.isBlank()) {
@@ -61,15 +75,12 @@ public class RefreshTokenService {
 
         String tokenHash = hashToken(rawToken);
 
-        // Fetch only the owner ID. Do not load the token entity yet.
         Long userId = refreshTokenRepository.findUserIdByTokenHash(tokenHash)
                 .orElseThrow(InvalidRefreshTokenException::new);
 
-        // Acquire the user lock before loading the token entity.
         User lockedUser = userRepository.findByIdForUpdate(userId)
                 .orElseThrow(InvalidRefreshTokenException::new);
 
-        // Load and lock the token after obtaining the user lock.
         RefreshToken existingToken = refreshTokenRepository
                 .findByTokenHashForUpdate(tokenHash)
                 .orElseThrow(InvalidRefreshTokenException::new);
@@ -79,6 +90,22 @@ public class RefreshTokenService {
         }
 
         Instant now = Instant.now();
+
+        // Inactive accounts cannot refresh. Revoke every active session.
+        if (lockedUser.getStatus() != UserStatus.ACTIVE) {
+
+            List<RefreshToken> activeTokens =
+                    refreshTokenRepository.findAllActiveByUserIdForUpdate(
+                            lockedUser.getId()
+                    );
+
+            for (RefreshToken token : activeTokens) {
+                token.revoke(now);
+            }
+
+            // This specific exception commits the session revocations.
+            throw new InactiveAccountRefreshException();
+        }
 
         if (existingToken.getRevokedAt() != null) {
 
@@ -115,7 +142,7 @@ public class RefreshTokenService {
         );
     }
 
-    /**
+    /*
      * Revokes one refresh token belonging to the specified user.
      * Unknown tokens and repeated logout requests are harmless.
      */
@@ -128,7 +155,6 @@ public class RefreshTokenService {
 
         String tokenHash = hashToken(rawToken);
 
-        // Fetch only the owner ID; do not load the token entity yet.
         Long tokenOwnerId = refreshTokenRepository
                 .findUserIdByTokenHash(tokenHash)
                 .orElse(null);
@@ -137,12 +163,10 @@ public class RefreshTokenService {
             return;
         }
 
-        // Acquire the user lock first.
         if (userRepository.findByIdForUpdate(userId).isEmpty()) {
             return;
         }
 
-        // Load and lock the token after obtaining the user lock.
         RefreshToken token = refreshTokenRepository
                 .findByTokenHashForUpdate(tokenHash)
                 .orElse(null);
@@ -156,7 +180,7 @@ public class RefreshTokenService {
         }
     }
 
-    /**
+    /*
      * Revokes all active refresh tokens belonging to a user.
      */
     @Transactional
@@ -166,7 +190,6 @@ public class RefreshTokenService {
             return;
         }
 
-        // Lock the user first to serialize session operations.
         if (userRepository.findByIdForUpdate(userId).isEmpty()) {
             return;
         }

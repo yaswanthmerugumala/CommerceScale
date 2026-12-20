@@ -3,6 +3,7 @@ package com.commercescale.identity.service;
 
 import com.commercescale.identity.dto.LoginRequest;
 import com.commercescale.identity.entity.User;
+import com.commercescale.identity.entity.UserStatus;
 import com.commercescale.identity.repository.UserRepository;
 import com.commercescale.identity.security.JwtService;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -39,13 +40,17 @@ public class LoginService {
                 .trim()
                 .toLowerCase(Locale.ROOT);
 
-        User user = userRepository.findByEmail(normalizedEmail)
+        User user = userRepository.findByEmailForUpdate(normalizedEmail)
                 .orElseThrow(InvalidCredentialsException::new);
 
         if (!passwordEncoder.matches(
                 request.password(),
                 user.getPasswordHash()
         )) {
+            throw new InvalidCredentialsException();
+        }
+
+        if (user.getStatus() != UserStatus.ACTIVE) {
             throw new InvalidCredentialsException();
         }
 

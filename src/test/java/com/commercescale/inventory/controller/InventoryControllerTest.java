@@ -2,6 +2,7 @@
 package com.commercescale.inventory.controller;
 
 import com.commercescale.common.exception.GlobalExceptionHandler;
+import com.commercescale.identity.repository.UserRepository;
 import com.commercescale.identity.security.LoginRateLimiter;
 import com.commercescale.inventory.dto.CreateInventoryRequest;
 import com.commercescale.inventory.dto.InventoryResponse;
@@ -18,6 +19,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.time.Instant;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -35,6 +38,9 @@ class InventoryControllerTest {
 
     @MockitoBean
     private LoginRateLimiter loginRateLimiter;
+
+    @MockitoBean
+    private UserRepository userRepository;
 
     private InventoryResponse sampleInventory() {
         Instant now = Instant.now();
@@ -97,9 +103,7 @@ class InventoryControllerTest {
     void createInventoryShouldReturn400WhenQuantityIsMissing()
             throws Exception {
 
-        String request = """
-                {}
-                """;
+        String request = "{}";
 
         mockMvc.perform(post("/api/v1/inventory/products/10")
                         .contentType(MediaType.APPLICATION_JSON)

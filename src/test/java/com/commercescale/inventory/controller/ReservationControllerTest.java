@@ -2,11 +2,11 @@
 package com.commercescale.inventory.controller;
 
 import com.commercescale.common.exception.GlobalExceptionHandler;
+import com.commercescale.identity.repository.UserRepository;
 import com.commercescale.identity.security.LoginRateLimiter;
 import com.commercescale.inventory.dto.ReservationResponse;
 import com.commercescale.inventory.entity.Reservation;
 import com.commercescale.inventory.service.ReservationService;
-import jakarta.validation.ValidationException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -18,6 +18,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.Instant;
 
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -36,6 +37,9 @@ class ReservationControllerTest {
 
     @MockitoBean
     private LoginRateLimiter loginRateLimiter;
+
+    @MockitoBean
+    private UserRepository userRepository;
 
     private ReservationResponse sampleReservation(
             Reservation.Status status
@@ -56,7 +60,6 @@ class ReservationControllerTest {
 
     @Test
     void reserveInventoryShouldReturn201() throws Exception {
-
         when(reservationService.reserve(10L, 2))
                 .thenReturn(sampleReservation(Reservation.Status.ACTIVE));
 
@@ -101,9 +104,7 @@ class ReservationControllerTest {
     void reserveInventoryShouldReturn400WhenQuantityIsMissing()
             throws Exception {
 
-        String request = """
-                {}
-                """;
+        String request = "{}";
 
         mockMvc.perform(post(
                         "/api/v1/inventory/products/10/reservations")
@@ -117,7 +118,6 @@ class ReservationControllerTest {
 
     @Test
     void releaseReservationShouldReturn200() throws Exception {
-
         when(reservationService.release(1L))
                 .thenReturn(sampleReservation(Reservation.Status.RELEASED));
 
@@ -132,7 +132,6 @@ class ReservationControllerTest {
 
     @Test
     void releaseExpiredReservationShouldReturn409() throws Exception {
-
         when(reservationService.release(1L))
                 .thenReturn(sampleReservation(Reservation.Status.EXPIRED));
 
@@ -147,7 +146,6 @@ class ReservationControllerTest {
 
     @Test
     void fulfillReservationShouldReturn200() throws Exception {
-
         when(reservationService.fulfill(1L))
                 .thenReturn(sampleReservation(Reservation.Status.FULFILLED));
 
@@ -162,7 +160,6 @@ class ReservationControllerTest {
 
     @Test
     void fulfillExpiredReservationShouldReturn409() throws Exception {
-
         when(reservationService.fulfill(1L))
                 .thenReturn(sampleReservation(Reservation.Status.EXPIRED));
 

@@ -5,6 +5,7 @@ import com.commercescale.cart.dto.CartItemResponse;
 import com.commercescale.cart.service.CartService;
 import com.commercescale.common.exception.GlobalExceptionHandler;
 import com.commercescale.identity.dto.CurrentUserResponse;
+import com.commercescale.identity.repository.UserRepository;
 import com.commercescale.identity.security.LoginRateLimiter;
 import com.commercescale.identity.service.CurrentUserService;
 import org.junit.jupiter.api.Test;
@@ -20,7 +21,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.math.BigDecimal;
 import java.util.List;
 
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -41,6 +41,9 @@ class CartControllerTest {
 
     @MockitoBean
     private LoginRateLimiter loginRateLimiter;
+
+    @MockitoBean
+    private UserRepository userRepository;
 
     private Authentication authentication() {
         return mock(Authentication.class);

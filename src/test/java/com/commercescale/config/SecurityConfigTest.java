@@ -4,6 +4,8 @@ package com.commercescale.config;
 import com.commercescale.AbstractPostgresIntegrationTest;
 import com.commercescale.identity.entity.User;
 import com.commercescale.identity.entity.UserRole;
+import com.commercescale.identity.entity.UserStatus;
+import com.commercescale.identity.repository.UserRepository;
 import com.commercescale.identity.security.JwtService;
 import com.commercescale.identity.service.LoginService;
 import com.commercescale.identity.service.RegistrationService;
@@ -14,10 +16,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.data.domain.Page;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
@@ -35,6 +39,12 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
 
     @Autowired
     private JwtService jwtService;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @MockitoBean
     private RegistrationService registrationService;
@@ -210,10 +220,16 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
     void shouldRejectCustomerAccessToAdminEndpoints()
             throws Exception {
 
+        User customer = createUser(
+                UserRole.CUSTOMER,
+                UserStatus.ACTIVE
+        );
+
+        // The JWT claim says ADMIN, but the database says CUSTOMER.
         String customerToken = jwtService.generateAccessToken(
-                100L,
-                "customer@example.com",
-                UserRole.CUSTOMER
+                customer.getId(),
+                customer.getEmail(),
+                UserRole.ADMIN
         );
 
         mockMvc.perform(get("/api/v1/admin/notifications/failed")
@@ -228,10 +244,16 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
     void shouldAllowAdminAccessToAdminEndpoints()
             throws Exception {
 
+        User admin = createUser(
+                UserRole.ADMIN,
+                UserStatus.ACTIVE
+        );
+
+        // The JWT claim says CUSTOMER, but the database says ADMIN.
         String adminToken = jwtService.generateAccessToken(
-                200L,
-                "admin@example.com",
-                UserRole.ADMIN
+                admin.getId(),
+                admin.getEmail(),
+                UserRole.CUSTOMER
         );
 
         when(notificationAdminService.getFailedNotifications(0, 20))
@@ -243,6 +265,46 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
                                 "Bearer " + adminToken
                         ))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void shouldRejectSuspendedUserAccess()
+            throws Exception {
+
+        User suspendedUser = createUser(
+                UserRole.CUSTOMER,
+                UserStatus.SUSPENDED
+        );
+
+        String token = jwtService.generateAccessToken(
+                suspendedUser.getId(),
+                suspendedUser.getEmail(),
+                UserRole.CUSTOMER
+        );
+
+        mockMvc.perform(get("/api/v1/admin/notifications/failed")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldRejectDisabledUserAccess()
+            throws Exception {
+
+        User disabledUser = createUser(
+                UserRole.ADMIN,
+                UserStatus.DISABLED
+        );
+
+        String token = jwtService.generateAccessToken(
+                disabledUser.getId(),
+                disabledUser.getEmail(),
+                UserRole.ADMIN
+        );
+
+        mockMvc.perform(get("/api/v1/admin/notifications/failed")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -259,11 +321,11 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
                 ));
 
         String loginRequest = """
-            {
-                "email": "security@example.com",
-                "password": "SecurePass123"
-            }
-            """;
+                {
+                    "email": "security@example.com",
+                    "password": "SecurePass123"
+                }
+                """;
 
         String actualIp = "198.51.100.75";
 
@@ -289,5 +351,27 @@ class SecurityConfigTest extends AbstractPostgresIntegrationTest {
                         .content(loginRequest))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(header().exists("Retry-After"));
+    }
+
+    private User createUser(UserRole role, UserStatus status) {
+
+        String email = "security-" + UUID.randomUUID() + "@example.com";
+
+        User user = userRepository.saveAndFlush(
+                new User(email, "test-password-hash")
+        );
+
+        jdbcTemplate.update(
+                """
+                UPDATE app_users
+                SET role = ?, status = ?
+                WHERE id = ?
+                """,
+                role.name(),
+                status.name(),
+                user.getId()
+        );
+
+        return user;
     }
 }

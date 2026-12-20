@@ -6,6 +6,7 @@ import com.commercescale.catalog.dto.ProductResponse;
 import com.commercescale.catalog.dto.UpdateProductRequest;
 import com.commercescale.catalog.service.ProductService;
 import com.commercescale.common.exception.GlobalExceptionHandler;
+import com.commercescale.identity.repository.UserRepository;
 import com.commercescale.identity.security.LoginRateLimiter;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,6 +39,9 @@ class ProductControllerTest {
 
     @MockitoBean
     private LoginRateLimiter loginRateLimiter;
+
+    @MockitoBean
+    private UserRepository userRepository;
 
     private ProductResponse sampleProduct() {
         Instant now = Instant.now();

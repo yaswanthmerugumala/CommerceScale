@@ -22,6 +22,10 @@ public class User {
     @Column(nullable = false, length = 20)
     private UserRole role = UserRole.CUSTOMER;
 
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private UserStatus status = UserStatus.ACTIVE;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -33,6 +37,7 @@ public class User {
         this.email = email;
         this.passwordHash = passwordHash;
         this.role = UserRole.CUSTOMER;
+        this.status = UserStatus.ACTIVE;
     }
 
     @PrePersist
@@ -56,6 +61,20 @@ public class User {
 
     public UserRole getRole() {
         return role;
+    }
+
+    public UserStatus getStatus() {
+        return status;
+    }
+
+    public void changeStatus(UserStatus status) {
+        if (status == null) {
+            throw new IllegalArgumentException(
+                    "User status cannot be null"
+            );
+        }
+
+        this.status = status;
     }
 
     public Instant getCreatedAt() {
