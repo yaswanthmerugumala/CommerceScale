@@ -7,6 +7,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.util.backoff.FixedBackOff;
@@ -15,7 +16,7 @@ import org.springframework.util.backoff.FixedBackOff;
 public class KafkaConsumerConfig {
 
     @Bean
-    public DefaultErrorHandler kafkaErrorHandler(
+    public DeadLetterPublishingRecoverer deadLetterPublishingRecoverer(
             KafkaTemplate<String, String> kafkaTemplate
     ) {
         DeadLetterPublishingRecoverer recoverer =
@@ -27,6 +28,16 @@ public class KafkaConsumerConfig {
                         )
                 );
 
+        // Do not treat failed DLT publishing as successful recovery.
+        recoverer.setFailIfSendResultIsError(true);
+
+        return recoverer;
+    }
+
+    @Bean
+    public DefaultErrorHandler kafkaErrorHandler(
+            DeadLetterPublishingRecoverer recoverer
+    ) {
         return new DefaultErrorHandler(
                 recoverer,
                 new FixedBackOff(1000L, 2L)
@@ -44,6 +55,10 @@ public class KafkaConsumerConfig {
 
         factory.setConsumerFactory(consumerFactory);
         factory.setCommonErrorHandler(kafkaErrorHandler);
+
+        factory.getContainerProperties().setAckMode(
+                ContainerProperties.AckMode.RECORD
+        );
 
         return factory;
     }

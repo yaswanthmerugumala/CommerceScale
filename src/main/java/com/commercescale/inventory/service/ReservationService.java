@@ -37,9 +37,25 @@ public class ReservationService {
 
     @Transactional
     public ReservationResponse reserve(Long productId, int quantity) {
+
+        if (productId == null || productId <= 0) {
+            throw new IllegalArgumentException(
+                    "Product ID must be positive"
+            );
+        }
+
         if (quantity <= 0) {
             throw new IllegalArgumentException(
                     "Reservation quantity must be positive"
+            );
+        }
+
+        long ttlMinutes =
+                reservationProperties.getReservationTtlMinutes();
+
+        if (ttlMinutes <= 0) {
+            throw new IllegalStateException(
+                    "Reservation TTL must be positive"
             );
         }
 
@@ -52,7 +68,7 @@ public class ReservationService {
         inventory.reserve(quantity);
 
         Instant expiresAt = Instant.now().plus(
-                reservationProperties.getReservationTtlMinutes(),
+                ttlMinutes,
                 ChronoUnit.MINUTES
         );
 
@@ -70,6 +86,9 @@ public class ReservationService {
 
     @Transactional
     public ReservationResponse release(Long reservationId) {
+
+        validateReservationId(reservationId);
+
         Long inventoryId = reservationRepository
                 .findInventoryIdByReservationId(reservationId)
                 .orElseThrow(
@@ -113,6 +132,9 @@ public class ReservationService {
 
     @Transactional
     public ReservationResponse fulfill(Long reservationId) {
+
+        validateReservationId(reservationId);
+
         Long inventoryId = reservationRepository
                 .findInventoryIdByReservationId(reservationId)
                 .orElseThrow(
@@ -156,25 +178,10 @@ public class ReservationService {
 
     @Transactional
     public void releaseAll(List<Long> reservationIds) {
-        if (reservationIds == null || reservationIds.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "At least one reservation is required"
-            );
-        }
 
-        if (reservationIds.stream().anyMatch(id -> id == null)) {
-            throw new IllegalArgumentException(
-                    "Reservation IDs cannot contain null values"
-            );
-        }
+        validateReservationIds(reservationIds);
 
         Set<Long> requestedIds = new HashSet<>(reservationIds);
-
-        if (requestedIds.size() != reservationIds.size()) {
-            throw new IllegalArgumentException(
-                    "Duplicate reservation IDs are not allowed"
-            );
-        }
 
         List<Long> inventoryIds = reservationRepository
                 .findInventoryIdsByReservationIds(reservationIds)
@@ -207,36 +214,16 @@ public class ReservationService {
         List<Reservation> reservations =
                 reservationRepository.findAllByIdsForUpdate(reservationIds);
 
-        if (reservations.size() != reservationIds.size()) {
-            throw new IllegalArgumentException(
-                    "One or more reservations could not be found"
-            );
-        }
-
-        Set<Long> foundIds = new HashSet<>();
-
-        for (Reservation reservation : reservations) {
-            foundIds.add(reservation.getId());
-
-            if (!inventoryById.containsKey(
-                    reservation.getInventory().getId()
-            )) {
-                throw new IllegalStateException(
-                        "Inventory lock missing for reservation: "
-                                + reservation.getId()
-                );
-            }
-        }
-
-        if (!foundIds.equals(requestedIds)) {
-            throw new IllegalStateException(
-                    "Retrieved reservations do not match requested IDs"
-            );
-        }
+        validateRetrievedReservations(
+                reservations,
+                requestedIds,
+                inventoryById
+        );
 
         Instant now = Instant.now();
 
         for (Reservation reservation : reservations) {
+
             if (reservation.getStatus() == Reservation.Status.FULFILLED) {
                 throw new IllegalStateException(
                         "Cannot release an already fulfilled reservation: "
@@ -264,25 +251,10 @@ public class ReservationService {
 
     @Transactional
     public boolean fulfillAll(List<Long> reservationIds) {
-        if (reservationIds == null || reservationIds.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "At least one reservation is required"
-            );
-        }
 
-        if (reservationIds.stream().anyMatch(id -> id == null)) {
-            throw new IllegalArgumentException(
-                    "Reservation IDs cannot contain null values"
-            );
-        }
+        validateReservationIds(reservationIds);
 
         Set<Long> requestedIds = new HashSet<>(reservationIds);
-
-        if (requestedIds.size() != reservationIds.size()) {
-            throw new IllegalArgumentException(
-                    "Duplicate reservation IDs are not allowed"
-            );
-        }
 
         List<Long> inventoryIds = reservationRepository
                 .findInventoryIdsByReservationIds(reservationIds)
@@ -315,30 +287,21 @@ public class ReservationService {
         List<Reservation> reservations =
                 reservationRepository.findAllByIdsForUpdate(reservationIds);
 
-        if (reservations.size() != reservationIds.size()) {
-            throw new IllegalArgumentException(
-                    "One or more reservations could not be found"
-            );
-        }
+        validateRetrievedReservations(
+                reservations,
+                requestedIds,
+                inventoryById
+        );
 
-        Set<Long> foundReservationIds = new HashSet<>();
-
-        for (Reservation reservation : reservations) {
-            foundReservationIds.add(reservation.getId());
-
-            if (!inventoryById.containsKey(
-                    reservation.getInventory().getId()
-            )) {
-                throw new IllegalStateException(
-                        "Inventory lock missing for reservation: "
-                                + reservation.getId()
+        // Already fulfilled is a domain conflict, not an expiration.
+        boolean alreadyFulfilled = reservations.stream()
+                .anyMatch(reservation ->
+                        reservation.getStatus() == Reservation.Status.FULFILLED
                 );
-            }
-        }
 
-        if (!foundReservationIds.equals(requestedIds)) {
+        if (alreadyFulfilled) {
             throw new IllegalStateException(
-                    "The retrieved reservations do not match the requested IDs"
+                    "Cannot fulfill an order containing an already fulfilled reservation"
             );
         }
 
@@ -351,7 +314,9 @@ public class ReservationService {
         );
 
         if (!allReservationsValid) {
+
             for (Reservation reservation : reservations) {
+
                 if (reservation.getStatus() != Reservation.Status.ACTIVE) {
                     continue;
                 }
@@ -372,7 +337,9 @@ public class ReservationService {
             return false;
         }
 
+        // All reservations are valid. Fulfill them together.
         for (Reservation reservation : reservations) {
+
             Inventory inventory = inventoryById.get(
                     reservation.getInventory().getId()
             );
@@ -384,10 +351,78 @@ public class ReservationService {
         return true;
     }
 
+    private void validateReservationId(Long reservationId) {
+
+        if (reservationId == null || reservationId <= 0) {
+            throw new IllegalArgumentException(
+                    "Reservation ID must be positive"
+            );
+        }
+    }
+
+    private void validateReservationIds(List<Long> reservationIds) {
+
+        if (reservationIds == null || reservationIds.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "At least one reservation is required"
+            );
+        }
+
+        if (reservationIds.stream().anyMatch(
+                id -> id == null || id <= 0
+        )) {
+            throw new IllegalArgumentException(
+                    "Reservation IDs must be positive"
+            );
+        }
+
+        if (new HashSet<>(reservationIds).size() != reservationIds.size()) {
+            throw new IllegalArgumentException(
+                    "Duplicate reservation IDs are not allowed"
+            );
+        }
+    }
+
+    private void validateRetrievedReservations(
+            List<Reservation> reservations,
+            Set<Long> requestedIds,
+            Map<Long, Inventory> inventoryById
+    ) {
+
+        if (reservations.size() != requestedIds.size()) {
+            throw new IllegalArgumentException(
+                    "One or more reservations could not be found"
+            );
+        }
+
+        Set<Long> foundIds = new HashSet<>();
+
+        for (Reservation reservation : reservations) {
+
+            foundIds.add(reservation.getId());
+
+            if (!inventoryById.containsKey(
+                    reservation.getInventory().getId()
+            )) {
+                throw new IllegalStateException(
+                        "Inventory lock missing for reservation: "
+                                + reservation.getId()
+                );
+            }
+        }
+
+        if (!foundIds.equals(requestedIds)) {
+            throw new IllegalStateException(
+                    "Retrieved reservations do not match requested IDs"
+            );
+        }
+    }
+
     private boolean expireIfOverdue(
             Reservation reservation,
             Inventory inventory
     ) {
+
         if (reservation.getStatus() != Reservation.Status.ACTIVE) {
             return false;
         }
@@ -403,6 +438,7 @@ public class ReservationService {
     }
 
     private ReservationResponse toResponse(Reservation reservation) {
+
         Inventory inventory = reservation.getInventory();
 
         return new ReservationResponse(

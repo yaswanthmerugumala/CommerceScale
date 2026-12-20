@@ -11,7 +11,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 @Service
 public class ReservationExpirationService {
@@ -32,6 +36,7 @@ public class ReservationExpirationService {
     @Scheduled(fixedDelay = 30000)
     @Transactional
     public int expireOverdueReservations() {
+
         Instant currentTime = Instant.now();
 
         List<Long> expiredReservationIds =
@@ -41,56 +46,98 @@ public class ReservationExpirationService {
                         PageRequest.of(0, BATCH_SIZE)
                 );
 
-        int expiredCount = 0;
+        if (expiredReservationIds.isEmpty()) {
+            return 0;
+        }
 
-        for (Long reservationId : expiredReservationIds) {
-            if (expireReservation(reservationId, currentTime)) {
-                expiredCount++;
+        Set<Long> requestedIds = new HashSet<>(expiredReservationIds);
+
+        // Find the inventory IDs associated with the reservations.
+        List<Long> inventoryIds =
+                reservationRepository.findInventoryIdsByReservationIds(
+                                expiredReservationIds
+                        ).stream()
+                        .distinct()
+                        .sorted()
+                        .toList();
+
+        if (inventoryIds.isEmpty()) {
+            return 0;
+        }
+
+        // Always lock inventory rows first, in ascending ID order.
+        List<Inventory> lockedInventories =
+                inventoryRepository.findAllByIdsForUpdate(inventoryIds);
+
+        if (lockedInventories.size() != inventoryIds.size()) {
+            throw new IllegalStateException(
+                    "Unable to lock all inventory records for expired reservations"
+            );
+        }
+
+        Map<Long, Inventory> inventoryById = new HashMap<>();
+
+        for (Inventory inventory : lockedInventories) {
+            inventoryById.put(inventory.getId(), inventory);
+        }
+
+        // Lock reservation rows only after inventory rows.
+        List<Reservation> reservations =
+                reservationRepository.findAllByIdsForUpdate(
+                        expiredReservationIds
+                );
+
+        if (reservations.size() != requestedIds.size()) {
+            throw new IllegalStateException(
+                    "Unable to retrieve all reservations selected for expiration"
+            );
+        }
+
+        Set<Long> foundIds = new HashSet<>();
+
+        for (Reservation reservation : reservations) {
+
+            foundIds.add(reservation.getId());
+
+            if (!inventoryById.containsKey(
+                    reservation.getInventory().getId()
+            )) {
+                throw new IllegalStateException(
+                        "Inventory lock missing for reservation: "
+                                + reservation.getId()
+                );
             }
         }
 
+        if (!foundIds.equals(requestedIds)) {
+            throw new IllegalStateException(
+                    "Retrieved reservations do not match selected reservation IDs"
+            );
+        }
+
+        int expiredCount = 0;
+
+        // Recheck status and expiration after acquiring locks.
+        for (Reservation reservation : reservations) {
+
+            if (reservation.getStatus() != Reservation.Status.ACTIVE) {
+                continue;
+            }
+
+            if (reservation.getExpiresAt().isAfter(currentTime)) {
+                continue;
+            }
+
+            Inventory inventory = inventoryById.get(
+                    reservation.getInventory().getId()
+            );
+
+            reservation.expire();
+            inventory.release(reservation.getQuantity());
+
+            expiredCount++;
+        }
+
         return expiredCount;
-    }
-
-    private boolean expireReservation(
-            Long reservationId,
-            Instant currentTime
-    ) {
-        Long inventoryId = reservationRepository
-                .findInventoryIdByReservationId(reservationId)
-                .orElse(null);
-
-        if (inventoryId == null) {
-            return false;
-        }
-
-        Inventory inventory = inventoryRepository
-                .findByIdForUpdate(inventoryId)
-                .orElse(null);
-
-        if (inventory == null) {
-            return false;
-        }
-
-        Reservation reservation = reservationRepository
-                .findByIdForUpdate(reservationId)
-                .orElse(null);
-
-        if (reservation == null) {
-            return false;
-        }
-
-        if (reservation.getStatus() != Reservation.Status.ACTIVE) {
-            return false;
-        }
-
-        if (reservation.getExpiresAt().isAfter(currentTime)) {
-            return false;
-        }
-
-        reservation.expire();
-        inventory.release(reservation.getQuantity());
-
-        return true;
     }
 }

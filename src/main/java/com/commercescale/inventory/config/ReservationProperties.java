@@ -1,13 +1,17 @@
 
 package com.commercescale.inventory.config;
 
+import jakarta.validation.constraints.Positive;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
+import org.springframework.validation.annotation.Validated;
 
 @Component
+@Validated
 @ConfigurationProperties(prefix = "app.inventory")
 public class ReservationProperties {
 
+    @Positive(message = "Reservation TTL must be greater than zero")
     private long reservationTtlMinutes = 15;
 
     public long getReservationTtlMinutes() {
@@ -15,12 +19,6 @@ public class ReservationProperties {
     }
 
     public void setReservationTtlMinutes(long reservationTtlMinutes) {
-        if (reservationTtlMinutes <= 0) {
-            throw new IllegalArgumentException(
-                    "Reservation TTL must be greater than zero"
-            );
-        }
-
         this.reservationTtlMinutes = reservationTtlMinutes;
     }
 }

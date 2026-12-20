@@ -9,18 +9,23 @@ import org.springframework.transaction.annotation.Transactional;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
 @Service
 public class OutboxEventClaimService {
 
+    private static final int MAX_ATTEMPTS = 10;
+
+    private static final Duration MAX_RETRY_DELAY =
+            Duration.ofMinutes(15);
+
     private static final String CLAIM_SQL = """
             WITH candidates AS (
                 SELECT id
                 FROM outbox_events
                 WHERE published_at IS NULL
+                  AND dead_lettered_at IS NULL
                   AND next_attempt_at <= CURRENT_TIMESTAMP
                   AND (
                       locked_until IS NULL
@@ -106,6 +111,7 @@ public class OutboxEventClaimService {
                   AND claim_token = ?
                   AND locked_until > CURRENT_TIMESTAMP
                   AND published_at IS NULL
+                  AND dead_lettered_at IS NULL
                 """,
                 eventId,
                 claimToken
@@ -134,11 +140,12 @@ public class OutboxEventClaimService {
         }
 
         if (retryDelay == null
-                || retryDelay.isNegative()
                 || retryDelay.isZero()
-                || retryDelay.toMillis() <= 0) {
+                || retryDelay.isNegative()
+                || retryDelay.toMillis() <= 0
+                || retryDelay.compareTo(MAX_RETRY_DELAY) > 0) {
             throw new IllegalArgumentException(
-                    "Retry delay must be positive"
+                    "Retry delay must be positive and no greater than 15 minutes"
             );
         }
 
@@ -150,8 +157,24 @@ public class OutboxEventClaimService {
                 UPDATE outbox_events
                 SET attempts = attempts + 1,
                     last_error = ?,
-                    next_attempt_at = CURRENT_TIMESTAMP
-                        + (? * INTERVAL '1 millisecond'),
+                    dead_lettered_at = CASE
+                        WHEN attempts + 1 >= ?
+                        THEN CURRENT_TIMESTAMP
+                        ELSE NULL
+                    END,
+                    next_attempt_at = CASE
+                        WHEN attempts + 1 >= ?
+                        THEN next_attempt_at
+                        ELSE CURRENT_TIMESTAMP
+                            + (
+                                LEAST(
+                                    CAST(? AS NUMERIC),
+                                    CAST(? AS NUMERIC)
+                                        * POWER(2, LEAST(attempts, 20))
+                                )::BIGINT
+                                * INTERVAL '1 millisecond'
+                            )
+                    END,
                     claimed_by = NULL,
                     claim_token = NULL,
                     locked_until = NULL
@@ -159,8 +182,12 @@ public class OutboxEventClaimService {
                   AND claim_token = ?
                   AND locked_until > CURRENT_TIMESTAMP
                   AND published_at IS NULL
+                  AND dead_lettered_at IS NULL
                 """,
                 truncatedError,
+                MAX_ATTEMPTS,
+                MAX_ATTEMPTS,
+                MAX_RETRY_DELAY.toMillis(),
                 retryDelay.toMillis(),
                 eventId,
                 claimToken

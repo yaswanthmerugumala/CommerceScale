@@ -10,7 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -35,16 +36,8 @@ class NotificationProcessorTest {
     @Mock
     private NotificationInbox inbox;
 
-    @Mock
-    private JsonNode payload;
-
-    @Mock
-    private JsonNode emailNode;
-
-    @Mock
-    private JsonNode orderIdNode;
-
     private NotificationProcessor processor;
+    private ObjectNode payload;
 
     private UUID eventId;
     private UUID claimToken;
@@ -61,6 +54,10 @@ class NotificationProcessorTest {
         eventId = UUID.randomUUID();
         claimToken = UUID.randomUUID();
         claim = new NotificationClaim(eventId, claimToken);
+
+        payload = new ObjectMapper().createObjectNode()
+                .put("email", "customer@example.com")
+                .put("orderId", "12345");
 
         lenient().when(inboxRepository.findByEventId(eventId))
                 .thenReturn(Optional.of(inbox));
@@ -85,24 +82,6 @@ class NotificationProcessorTest {
 
         lenient().when(inbox.getAttempts())
                 .thenReturn(0);
-
-        lenient().when(payload.get("email"))
-                .thenReturn(emailNode);
-
-        lenient().when(payload.get("orderId"))
-                .thenReturn(orderIdNode);
-
-        lenient().when(emailNode.isNull())
-                .thenReturn(false);
-
-        lenient().when(emailNode.asString())
-                .thenReturn("customer@example.com");
-
-        lenient().when(orderIdNode.isNull())
-                .thenReturn(false);
-
-        lenient().when(orderIdNode.asString())
-                .thenReturn("12345");
 
         lenient().when(claimService.isClaimValid(eventId, claimToken))
                 .thenReturn(true);
@@ -186,7 +165,7 @@ class NotificationProcessorTest {
 
     @Test
     void missingEmailShouldScheduleRetry() {
-        doReturn(null).when(payload).get("email");
+        payload.remove("email");
 
         processor.processClaim(claim);
 
@@ -270,7 +249,7 @@ class NotificationProcessorTest {
     }
 
     @Test
-    void failedAcknowledgementShouldScheduleRetry() {
+    void failedAcknowledgementShouldNotScheduleFailureRetry() {
         when(claimService.acknowledge(eventId, claimToken))
                 .thenReturn(false);
 
@@ -283,12 +262,35 @@ class NotificationProcessorTest {
                 anyString()
         );
 
-        verify(claimService).recordFailure(
+        verify(claimService).acknowledge(eventId, claimToken);
+
+        verify(claimService, never()).recordFailure(
+                any(), any(), anyString(), any(), anyInt()
+        );
+    }
+
+    @Test
+    void duplicateEmailDeliveryShouldStillAcknowledge() {
+        when(emailProvider.send(
+                any(UUID.class),
+                anyString(),
+                anyString(),
+                anyString()
+        )).thenReturn(false);
+
+        processor.processClaim(claim);
+
+        verify(emailProvider).send(
                 eq(eventId),
-                eq(claimToken),
-                contains("lease expired"),
-                any(Duration.class),
-                eq(5)
+                anyString(),
+                anyString(),
+                anyString()
+        );
+
+        verify(claimService).acknowledge(eventId, claimToken);
+
+        verify(claimService, never()).recordFailure(
+                any(), any(), anyString(), any(), anyInt()
         );
     }
 }

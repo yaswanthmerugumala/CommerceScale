@@ -13,6 +13,9 @@ import java.util.UUID;
 @Service
 public class NotificationClaimService {
 
+    private static final int MAX_ALLOWED_ATTEMPTS = 5;
+    private static final Duration MAX_RETRY_DELAY = Duration.ofMinutes(15);
+
     private final JdbcTemplate jdbcTemplate;
 
     public NotificationClaimService(JdbcTemplate jdbcTemplate) {
@@ -30,11 +33,15 @@ public class NotificationClaimService {
         }
 
         if (workerId.length() > 100) {
-            throw new IllegalArgumentException("Worker ID must not exceed 100 characters");
+            throw new IllegalArgumentException(
+                    "Worker ID must not exceed 100 characters"
+            );
         }
 
         if (batchSize < 1 || batchSize > 1000) {
-            throw new IllegalArgumentException("Batch size must be between 1 and 1000");
+            throw new IllegalArgumentException(
+                    "Batch size must be between 1 and 1000"
+            );
         }
 
         long leaseMillis = requirePositiveMillis(
@@ -44,7 +51,7 @@ public class NotificationClaimService {
 
         return jdbcTemplate.query("""
                 WITH candidates AS (
-                    SELECT id
+                    SELECT id, status
                     FROM notification_inbox
                     WHERE (
                         status = 'RECEIVED'
@@ -57,23 +64,65 @@ public class NotificationClaimService {
                     ORDER BY received_at, id
                     LIMIT ?
                     FOR UPDATE SKIP LOCKED
+                ),
+                updated AS (
+                    UPDATE notification_inbox AS inbox
+                    SET attempts = CASE
+                            WHEN candidates.status = 'PROCESSING'
+                            THEN inbox.attempts + 1
+                            ELSE inbox.attempts
+                        END,
+                        status = CASE
+                            WHEN candidates.status = 'PROCESSING'
+                                 AND inbox.attempts + 1 >= ?
+                            THEN 'FAILED'
+                            ELSE 'PROCESSING'
+                        END,
+                        last_error = CASE
+                            WHEN candidates.status = 'PROCESSING'
+                            THEN 'Previous worker lease expired before completion'
+                            ELSE inbox.last_error
+                        END,
+                        claimed_by = CASE
+                            WHEN candidates.status = 'PROCESSING'
+                                 AND inbox.attempts + 1 >= ?
+                            THEN NULL
+                            ELSE ?
+                        END,
+                        claim_token = CASE
+                            WHEN candidates.status = 'PROCESSING'
+                                 AND inbox.attempts + 1 >= ?
+                            THEN NULL
+                            ELSE gen_random_uuid()
+                        END,
+                        locked_until = CASE
+                            WHEN candidates.status = 'PROCESSING'
+                                 AND inbox.attempts + 1 >= ?
+                            THEN NULL
+                            ELSE statement_timestamp()
+                                + (?::double precision * INTERVAL '1 millisecond')
+                        END
+                    FROM candidates
+                    WHERE inbox.id = candidates.id
+                    RETURNING
+                        inbox.event_id,
+                        inbox.claim_token,
+                        inbox.status
                 )
-                UPDATE notification_inbox AS inbox
-                SET status = 'PROCESSING',
-                    claimed_by = ?,
-                    claim_token = gen_random_uuid(),
-                    locked_until = statement_timestamp()
-                        + (?::double precision * INTERVAL '1 millisecond')
-                FROM candidates
-                WHERE inbox.id = candidates.id
-                RETURNING inbox.event_id, inbox.claim_token
+                SELECT event_id, claim_token
+                FROM updated
+                WHERE status = 'PROCESSING'
                 """,
                 (resultSet, rowNumber) -> new NotificationClaim(
                         resultSet.getObject("event_id", UUID.class),
                         resultSet.getObject("claim_token", UUID.class)
                 ),
                 batchSize,
+                MAX_ALLOWED_ATTEMPTS,
+                MAX_ALLOWED_ATTEMPTS,
                 workerId,
+                MAX_ALLOWED_ATTEMPTS,
+                MAX_ALLOWED_ATTEMPTS,
                 leaseMillis
         );
     }
@@ -134,8 +183,19 @@ public class NotificationClaimService {
     ) {
         validateClaim(eventId, claimToken);
 
-        if (error == null || maxAttempts < 1) {
+        if (error == null || error.isBlank()
+                || maxAttempts < 1
+                || maxAttempts > MAX_ALLOWED_ATTEMPTS) {
             throw new IllegalArgumentException("Invalid failure details");
+        }
+
+        if (retryDelay == null
+                || retryDelay.isNegative()
+                || retryDelay.isZero()
+                || retryDelay.compareTo(MAX_RETRY_DELAY) > 0) {
+            throw new IllegalArgumentException(
+                    "Retry delay must be positive and no greater than 15 minutes"
+            );
         }
 
         long retryMillis = requirePositiveMillis(
@@ -197,7 +257,10 @@ public class NotificationClaimService {
         return updated == 1;
     }
 
-    private long requirePositiveMillis(Duration duration, String message) {
+    private long requirePositiveMillis(
+            Duration duration,
+            String message
+    ) {
         if (duration == null || duration.isZero() || duration.isNegative()) {
             throw new IllegalArgumentException(message);
         }

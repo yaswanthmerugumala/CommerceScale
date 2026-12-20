@@ -363,4 +363,94 @@ class OutboxEventClaimServiceIntegrationTest {
                 payload
         );
     }
+
+
+    @Test
+    void shouldDeadLetterEventAfterMaximumFailedAttempts() throws Exception {
+        OutboxEvent event = createEvent(4001L);
+
+        for (int attempt = 1; attempt <= 10; attempt++) {
+            OutboxEventClaim claim = claimService.claimBatch(
+                    "publisher-" + attempt,
+                    1,
+                    Duration.ofMinutes(1)
+            ).getFirst();
+
+            assertEquals(event.getId(), claim.eventId());
+
+            assertTrue(claimService.recordFailure(
+                    claim.eventId(),
+                    claim.claimToken(),
+                    "Kafka unavailable",
+                    Duration.ofSeconds(5)
+            ));
+
+            jdbcTemplate.update("""
+                UPDATE outbox_events
+                SET next_attempt_at = CURRENT_TIMESTAMP - INTERVAL '1 second'
+                WHERE id = ?
+                """,
+                    event.getId()
+            );
+        }
+
+        OutboxEvent persisted = outboxEventRepository
+                .findById(event.getId())
+                .orElseThrow();
+
+        assertEquals(10, persisted.getAttempts());
+        assertNotNull(persisted.getDeadLetteredAt());
+        assertEquals("Kafka unavailable", persisted.getLastError());
+
+        assertTrue(claimService.claimBatch(
+                "publisher-final",
+                1,
+                Duration.ofMinutes(1)
+        ).isEmpty());
+    }
+
+    @Test
+    void shouldNotDeadLetterEventWhenClaimTokenIsStale() throws Exception {
+        OutboxEvent event = createEvent(4002L);
+
+        OutboxEventClaim originalClaim = claimService.claimBatch(
+                "publisher-1",
+                1,
+                Duration.ofMinutes(1)
+        ).getFirst();
+
+        jdbcTemplate.update("""
+            UPDATE outbox_events
+            SET locked_until = CURRENT_TIMESTAMP - INTERVAL '1 second'
+            WHERE id = ?
+            """,
+                event.getId()
+        );
+
+        OutboxEventClaim replacementClaim = claimService.claimBatch(
+                "publisher-2",
+                1,
+                Duration.ofMinutes(1)
+        ).getFirst();
+
+        assertFalse(claimService.recordFailure(
+                originalClaim.eventId(),
+                originalClaim.claimToken(),
+                "Stale publisher failure",
+                Duration.ofSeconds(5)
+        ));
+
+        OutboxEvent persisted = outboxEventRepository
+                .findById(event.getId())
+                .orElseThrow();
+
+        assertEquals(0, persisted.getAttempts());
+        assertNull(persisted.getDeadLetteredAt());
+
+        assertTrue(claimService.acknowledge(
+                replacementClaim.eventId(),
+                replacementClaim.claimToken()
+        ));
+    }
+
 }

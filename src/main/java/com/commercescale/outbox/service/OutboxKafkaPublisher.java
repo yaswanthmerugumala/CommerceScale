@@ -44,37 +44,77 @@ public class OutboxKafkaPublisher {
 
     public void publishPendingEvents() {
         List<OutboxEventClaim> events =
-                claimService.claimBatch(publisherId, BATCH_SIZE, LEASE_DURATION);
+                claimService.claimBatch(
+                        publisherId,
+                        BATCH_SIZE,
+                        LEASE_DURATION
+                );
 
         for (OutboxEventClaim event : events) {
-            publishEvent(event);
+
+            if (Thread.currentThread().isInterrupted()) {
+                log.warn(
+                        "Outbox publishing interrupted. Remaining events "
+                                + "will be reclaimed after their leases expire."
+                );
+                return;
+            }
+
+            try {
+                publishEvent(event);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+
+                recordFailureSafely(event, exception);
+
+                log.warn(
+                        "Outbox publishing interrupted while processing event {}",
+                        event.eventId()
+                );
+
+                return;
+            } catch (Exception exception) {
+                log.error(
+                        "Unexpected error processing outbox event {}",
+                        event.eventId(),
+                        exception
+                );
+
+                recordFailureSafely(event, exception);
+            }
         }
     }
 
-    private void publishEvent(OutboxEventClaim event) {
-        String messageKey = event.aggregateType() + ":" + event.aggregateId();
+    private void publishEvent(OutboxEventClaim event)
+            throws Exception {
 
-        try {
-            String envelope = createEventEnvelope(event);
+        String messageKey =
+                event.aggregateType() + ":" + event.aggregateId();
 
-            kafkaTemplate.send(TOPIC, messageKey, envelope)
-                    .get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        String envelope = createEventEnvelope(event);
 
-            boolean acknowledged =
-                    claimService.acknowledge(event.eventId(), event.claimToken());
+        kafkaTemplate.send(TOPIC, messageKey, envelope)
+                .get(SEND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 
-            if (acknowledged) {
-                log.info("Published outbox event {} of type {}",
-                        event.eventId(), event.eventType());
-            } else {
-                log.warn("Kafka accepted event {}, but its outbox lease "
-                        + "could not be acknowledged", event.eventId());
-            }
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            recordFailure(event, exception);
-        } catch (Exception exception) {
-            recordFailure(event, exception);
+        boolean acknowledged =
+                claimService.acknowledge(
+                        event.eventId(),
+                        event.claimToken()
+                );
+
+        if (acknowledged) {
+            log.info(
+                    "Published outbox event {} of type {}",
+                    event.eventId(),
+                    event.eventType()
+            );
+        } else {
+            log.warn(
+                    "Kafka accepted event {}, but its outbox lease "
+                            + "could not be acknowledged. Duplicate delivery "
+                            + "may occur.",
+                    event.eventId()
+            );
         }
     }
 
@@ -86,20 +126,51 @@ public class OutboxKafkaPublisher {
         envelope.put("aggregateType", event.aggregateType());
         envelope.put("aggregateId", event.aggregateId());
 
-        envelope.set("payload", objectMapper.readTree(event.payload()));
+        envelope.set(
+                "payload",
+                objectMapper.readTree(event.payload())
+        );
 
         return objectMapper.writeValueAsString(envelope);
     }
 
-    private void recordFailure(OutboxEventClaim event, Exception exception) {
+    private void recordFailureSafely(
+            OutboxEventClaim event,
+            Exception exception
+    ) {
         String error = exception.getMessage() == null
                 ? exception.getClass().getSimpleName()
                 : exception.getMessage();
 
-        boolean recorded = claimService.recordFailure(
-                event.eventId(), event.claimToken(), error, RETRY_DELAY);
+        try {
+            boolean recorded = claimService.recordFailure(
+                    event.eventId(),
+                    event.claimToken(),
+                    error,
+                    RETRY_DELAY
+            );
 
-        log.error("Failed to publish outbox event {}. Retry recorded: {}",
-                event.eventId(), recorded, exception);
+            if (recorded) {
+                log.error(
+                        "Failed to publish outbox event {}. Retry scheduled.",
+                        event.eventId(),
+                        exception
+                );
+            } else {
+                log.warn(
+                        "Could not record failure for event {} because "
+                                + "its claim is no longer valid.",
+                        event.eventId()
+                );
+            }
+        } catch (Exception recordingException) {
+            log.error(
+                    "Failed to record publishing failure for event {}. "
+                            + "It will become eligible for reclaim after "
+                            + "its lease expires.",
+                    event.eventId(),
+                    recordingException
+            );
+        }
     }
 }

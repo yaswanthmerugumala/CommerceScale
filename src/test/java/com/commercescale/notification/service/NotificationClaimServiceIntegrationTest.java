@@ -2,6 +2,7 @@
 package com.commercescale.notification.service;
 
 import com.commercescale.notification.dto.NotificationClaim;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -64,6 +65,11 @@ class NotificationClaimServiceIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @BeforeEach
+    void cleanNotificationInbox() {
+        jdbcTemplate.update("DELETE FROM notification_inbox");
+    }
 
     @Test
     void workerShouldClaimPendingNotifications() {
@@ -364,6 +370,61 @@ class NotificationClaimServiceIntegrationTest {
         );
 
         assertEquals("RECEIVED", status);
+    }
+
+    @Test
+    void repeatedWorkerCrashesShouldEventuallyFailNotification()
+            throws InterruptedException {
+
+        UUID eventId = createEvent();
+
+        int maxAttempts = 5;
+
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+
+            List<NotificationClaim> claims = claimService.claimBatch(
+                    "crashing-worker-" + attempt,
+                    1,
+                    Duration.ofMillis(100)
+            );
+
+            assertEquals(1, claims.size());
+            assertEquals(eventId, claims.get(0).eventId());
+
+            Thread.sleep(200);
+        }
+
+        // The fifth expired lease exhausts the retry budget.
+        List<NotificationClaim> finalClaims = claimService.claimBatch(
+                "final-worker",
+                1,
+                Duration.ofSeconds(30)
+        );
+
+        assertTrue(finalClaims.isEmpty());
+
+        Integer attempts = jdbcTemplate.queryForObject(
+                """
+                SELECT attempts
+                FROM notification_inbox
+                WHERE event_id = ?
+                """,
+                Integer.class,
+                eventId
+        );
+
+        String status = jdbcTemplate.queryForObject(
+                """
+                SELECT status
+                FROM notification_inbox
+                WHERE event_id = ?
+                """,
+                String.class,
+                eventId
+        );
+
+        assertEquals(maxAttempts, attempts);
+        assertEquals("FAILED", status);
     }
 
     private UUID createEvent() {

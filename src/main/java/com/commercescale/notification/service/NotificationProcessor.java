@@ -5,6 +5,8 @@ import com.commercescale.notification.dto.NotificationClaim;
 import com.commercescale.notification.entity.NotificationInbox;
 import com.commercescale.notification.entity.NotificationStatus;
 import com.commercescale.notification.repository.NotificationInboxRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
@@ -12,6 +14,9 @@ import java.time.Duration;
 
 @Service
 public class NotificationProcessor {
+
+    private static final Logger log =
+            LoggerFactory.getLogger(NotificationProcessor.class);
 
     private static final int MAX_ATTEMPTS = 5;
     private static final long INITIAL_RETRY_SECONDS = 5;
@@ -45,36 +50,76 @@ public class NotificationProcessor {
             return;
         }
 
+        // Only delivery errors should be recorded as notification failures.
         try {
             processNotification(inbox);
+        } catch (Exception exception) {
+            recordProcessingFailure(claim, inbox, exception);
+            return;
+        }
 
+        // A failed acknowledgement is not a delivery failure.
+        // The lease may have expired or another worker may have reclaimed it.
+        try {
             boolean acknowledged = claimService.acknowledge(
                     claim.eventId(),
                     claim.claimToken()
             );
 
             if (!acknowledged) {
-                throw new IllegalStateException(
-                        "Notification lease expired before acknowledgement"
+                log.warn(
+                        "Notification was processed but acknowledgement was rejected. " +
+                                "eventId={}",
+                        claim.eventId()
                 );
             }
-
         } catch (Exception exception) {
-            String error = exception.getMessage() == null
-                    ? exception.getClass().getSimpleName()
-                    : exception.getMessage();
-
-            long retrySeconds = Math.min(
-                    MAX_RETRY_SECONDS,
-                    INITIAL_RETRY_SECONDS * (1L << Math.min(inbox.getAttempts(), 6))
+            log.error(
+                    "Notification was processed but acknowledgement failed. " +
+                            "eventId={}",
+                    claim.eventId(),
+                    exception
             );
+        }
+    }
 
-            claimService.recordFailure(
+    private void recordProcessingFailure(
+            NotificationClaim claim,
+            NotificationInbox inbox,
+            Exception exception
+    ) {
+        String error = exception.getMessage() == null
+                ? exception.getClass().getSimpleName()
+                : exception.getMessage();
+
+        long exponent = Math.min(inbox.getAttempts(), 6);
+
+        long retrySeconds = Math.min(
+                MAX_RETRY_SECONDS,
+                INITIAL_RETRY_SECONDS * (1L << exponent)
+        );
+
+        try {
+            boolean recorded = claimService.recordFailure(
                     claim.eventId(),
                     claim.claimToken(),
                     error,
                     Duration.ofSeconds(retrySeconds),
                     MAX_ATTEMPTS
+            );
+
+            if (!recorded) {
+                log.warn(
+                        "Could not record notification failure because claim is no longer valid. " +
+                                "eventId={}",
+                        claim.eventId()
+                );
+            }
+        } catch (Exception failureException) {
+            log.error(
+                    "Failed to record notification processing failure. eventId={}",
+                    claim.eventId(),
+                    failureException
             );
         }
     }
@@ -111,18 +156,24 @@ public class NotificationProcessor {
                     );
 
             default -> throw new IllegalArgumentException(
-                    "Unsupported notification event type: "
-                            + inbox.getEventType()
+                    "Unsupported notification event type: " +
+                            inbox.getEventType()
             );
         }
     }
 
     private String requiredText(JsonNode payload, String field) {
+        if (payload == null || !payload.isObject()) {
+            throw new IllegalArgumentException(
+                    "Notification payload must be a JSON object"
+            );
+        }
+
         JsonNode value = payload.get(field);
 
-        if (value == null || value.isNull() || value.asString().isBlank()) {
+        if (value == null || !value.isString() || value.asString().isBlank()) {
             throw new IllegalArgumentException(
-                    "Required event payload field is missing: " + field
+                    "Required event payload field is missing or invalid: " + field
             );
         }
 
