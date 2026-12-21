@@ -1,4 +1,3 @@
-  @'
 name: CommerceScale CI
 
 on:
@@ -25,11 +24,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-  cache: maven
+          cache: maven
 
-  - name: Make Maven Wrapper executable
-    run: chmod +x mvnw
+      - name: Make Maven Wrapper executable
+        run: chmod +x mvnw
 
-  - name: Build and run tests
-    run: ./mvnw -B -ntp clean verify
-    '@ | Set-Content -Encoding utf8 .github\workflows\ci.yml
+      - name: Build and run tests
+        run: ./mvnw -B -ntp clean verify
