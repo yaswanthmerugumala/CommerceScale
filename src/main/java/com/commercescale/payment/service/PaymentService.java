@@ -10,7 +10,8 @@ import com.commercescale.outbox.service.OutboxEventService;
 import com.commercescale.payment.dto.PaymentResponse;
 import com.commercescale.payment.entity.Payment;
 import com.commercescale.payment.repository.PaymentRepository;
-import com.commercescale.payment.provider.SimulatedPaymentProvider;
+import com.commercescale.payment.provider.PaymentProvider;
+import com.commercescale.payment.provider.PaymentProvider.PaymentResult;
 
 import jakarta.persistence.EntityNotFoundException;
 
@@ -31,7 +32,7 @@ public class PaymentService {
     private final OrderRepository orderRepository;
     private final PaymentRepository paymentRepository;
     private final ReservationService reservationService;
-    private final SimulatedPaymentProvider paymentProvider;
+    private final PaymentProvider paymentProvider;
     private final OutboxEventService outboxEventService;
     private final ObjectMapper objectMapper;
     private final boolean simulateFailure;
@@ -40,7 +41,7 @@ public class PaymentService {
             OrderRepository orderRepository,
             PaymentRepository paymentRepository,
             ReservationService reservationService,
-            SimulatedPaymentProvider paymentProvider,
+            PaymentProvider paymentProvider,
             OutboxEventService outboxEventService,
             ObjectMapper objectMapper,
             @Value("${app.payment.simulate-failure:false}")
@@ -148,7 +149,7 @@ public class PaymentService {
         }
 
         // Process simulated payment.
-        SimulatedPaymentProvider.PaymentResult providerResult =
+        PaymentResult providerResult =
                 simulateFailure
                         ? paymentProvider.processFailedPayment(
                         "Simulated payment failure"

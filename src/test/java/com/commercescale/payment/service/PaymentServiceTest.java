@@ -12,7 +12,8 @@ import com.commercescale.outbox.service.OutboxEventService;
 import com.commercescale.payment.dto.PaymentResponse;
 import com.commercescale.payment.entity.Payment;
 import com.commercescale.payment.entity.PaymentStatus;
-import com.commercescale.payment.provider.SimulatedPaymentProvider;
+import com.commercescale.payment.provider.PaymentProvider;
+import com.commercescale.payment.provider.PaymentProvider.PaymentResult;
 import com.commercescale.payment.repository.PaymentRepository;
 import jakarta.persistence.EntityNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,7 +47,7 @@ class PaymentServiceTest {
     private ReservationService reservationService;
 
     @Mock
-    private SimulatedPaymentProvider paymentProvider;
+    private PaymentProvider paymentProvider;
 
     @Mock
     private OutboxEventService outboxEventService;
@@ -115,7 +116,7 @@ class PaymentServiceTest {
     @Test
     void processPaymentShouldConfirmOrderAndFulfillReservations() {
         when(paymentProvider.processPayment()).thenReturn(
-                new SimulatedPaymentProvider.PaymentResult(
+                new PaymentResult(
                         true,
                         "SIM-12345",
                         null
@@ -178,7 +179,7 @@ class PaymentServiceTest {
         when(paymentProvider.processFailedPayment(
                 "Simulated payment failure"
         )).thenReturn(
-                new SimulatedPaymentProvider.PaymentResult(
+                new PaymentResult(
                         false,
                         null,
                         "Insufficient funds"
@@ -223,7 +224,7 @@ class PaymentServiceTest {
     @Test
     void processPaymentShouldFailWhenReservationsAreExpired() {
         when(paymentProvider.processPayment()).thenReturn(
-                new SimulatedPaymentProvider.PaymentResult(
+                new PaymentResult(
                         true,
                         "SIM-12345",
                         null
