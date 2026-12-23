@@ -231,6 +231,7 @@ public class ReservationService {
                 );
             }
 
+            // Payment-pending reservations must not be released here.
             if (reservation.getStatus() != Reservation.Status.ACTIVE) {
                 continue;
             }
@@ -293,7 +294,6 @@ public class ReservationService {
                 inventoryById
         );
 
-        // Already fulfilled is a domain conflict, not an expiration.
         boolean alreadyFulfilled = reservations.stream()
                 .anyMatch(reservation ->
                         reservation.getStatus() == Reservation.Status.FULFILLED
@@ -337,7 +337,6 @@ public class ReservationService {
             return false;
         }
 
-        // All reservations are valid. Fulfill them together.
         for (Reservation reservation : reservations) {
 
             Inventory inventory = inventoryById.get(
@@ -349,6 +348,144 @@ public class ReservationService {
         }
 
         return true;
+    }
+
+    // Protect all reservations before contacting the payment provider.
+    @Transactional
+    public boolean protectAllForPayment(List<Long> reservationIds) {
+
+        LockedReservations locked = lockReservations(reservationIds);
+
+        Instant now = Instant.now();
+
+        boolean allValid = locked.reservations().stream().allMatch(
+                reservation ->
+                        reservation.getStatus() == Reservation.Status.ACTIVE
+                                && reservation.getExpiresAt().isAfter(now)
+        );
+
+        if (!allValid) {
+            return false;
+        }
+
+        // Validate everything before changing any reservation.
+        for (Reservation reservation : locked.reservations()) {
+            reservation.markPaymentPending();
+        }
+
+        return true;
+    }
+
+    // Release protected reservations after a definite payment decline.
+    @Transactional
+    public void releasePaymentReservations(List<Long> reservationIds) {
+
+        LockedReservations locked = lockReservations(reservationIds);
+
+        for (Reservation reservation : locked.reservations()) {
+            if (reservation.getStatus()
+                    != Reservation.Status.PAYMENT_PENDING) {
+                throw new IllegalStateException(
+                        "Reservation is not payment pending: "
+                                + reservation.getId()
+                );
+            }
+        }
+
+        for (Reservation reservation : locked.reservations()) {
+
+            Inventory inventory = locked.inventoryById().get(
+                    reservation.getInventory().getId()
+            );
+
+            reservation.releaseAfterPaymentFailure();
+            inventory.release(reservation.getQuantity());
+        }
+    }
+
+    // Fulfill protected reservations after confirmed payment approval.
+    @Transactional
+    public boolean fulfillPaymentReservations(List<Long> reservationIds) {
+
+        LockedReservations locked = lockReservations(reservationIds);
+
+        boolean allValid = locked.reservations().stream().allMatch(
+                reservation ->
+                        reservation.getStatus()
+                                == Reservation.Status.PAYMENT_PENDING
+        );
+
+        if (!allValid) {
+            return false;
+        }
+
+        // Original reservation expiry is deliberately not checked here.
+        for (Reservation reservation : locked.reservations()) {
+
+            Inventory inventory = locked.inventoryById().get(
+                    reservation.getInventory().getId()
+            );
+
+            reservation.fulfillAfterPaymentSuccess();
+            inventory.fulfill(reservation.getQuantity());
+        }
+
+        return true;
+    }
+
+    // Shared lock acquisition: inventory first, then reservations.
+    private LockedReservations lockReservations(
+            List<Long> reservationIds
+    ) {
+
+        validateReservationIds(reservationIds);
+
+        Set<Long> requestedIds = new HashSet<>(reservationIds);
+
+        List<Long> inventoryIds = reservationRepository
+                .findInventoryIdsByReservationIds(reservationIds)
+                .stream()
+                .distinct()
+                .sorted()
+                .toList();
+
+        if (inventoryIds.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "No inventories found for the supplied reservations"
+            );
+        }
+
+        List<Inventory> lockedInventories =
+                inventoryRepository.findAllByIdsForUpdate(inventoryIds);
+
+        if (lockedInventories.size() != inventoryIds.size()) {
+            throw new IllegalStateException(
+                    "One or more inventory records could not be locked"
+            );
+        }
+
+        Map<Long, Inventory> inventoryById = new HashMap<>();
+
+        for (Inventory inventory : lockedInventories) {
+            inventoryById.put(inventory.getId(), inventory);
+        }
+
+        List<Reservation> reservations =
+                reservationRepository.findAllByIdsForUpdate(reservationIds);
+
+        validateRetrievedReservations(
+                reservations,
+                requestedIds,
+                inventoryById
+        );
+
+        return new LockedReservations(reservations, inventoryById);
+    }
+
+    private record LockedReservations(
+            List<Reservation> reservations,
+            Map<Long, Inventory> inventoryById
+    ) {
     }
 
     private void validateReservationId(Long reservationId) {

@@ -1,357 +1,303 @@
 
 package com.commercescale.payment.service;
 
-import com.commercescale.identity.entity.User;
-import com.commercescale.inventory.entity.Reservation;
-import com.commercescale.inventory.service.ReservationService;
 import com.commercescale.order.entity.Order;
-import com.commercescale.order.entity.OrderItem;
-import com.commercescale.order.entity.OrderStatus;
-import com.commercescale.order.repository.OrderRepository;
-import com.commercescale.outbox.service.OutboxEventService;
 import com.commercescale.payment.dto.PaymentResponse;
 import com.commercescale.payment.entity.Payment;
 import com.commercescale.payment.entity.PaymentStatus;
 import com.commercescale.payment.provider.PaymentProvider;
 import com.commercescale.payment.provider.PaymentProvider.PaymentResult;
 import com.commercescale.payment.repository.PaymentRepository;
+
 import jakarta.persistence.EntityNotFoundException;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
-import java.util.List;
+import java.time.Instant;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentServiceTest {
 
     @Mock
-    private OrderRepository orderRepository;
+    private PaymentAttemptService paymentAttemptService;
 
     @Mock
-    private PaymentRepository paymentRepository;
-
-    @Mock
-    private ReservationService reservationService;
+    private PaymentFinalizationService paymentFinalizationService;
 
     @Mock
     private PaymentProvider paymentProvider;
 
     @Mock
-    private OutboxEventService outboxEventService;
-
-    @Mock
-    private Order order;
-
-    @Mock
-    private User user;
-
-    @Mock
-    private OrderItem orderItem;
-
-    @Mock
-    private Reservation reservation;
-
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private PaymentRepository paymentRepository;
 
     private PaymentService paymentService;
 
+    private final String idempotencyKey = "payment-key-1";
+
+    private PaymentResponse pendingResponse;
+
+    private PaymentAttemptService.PaymentAttempt attempt;
+
     @BeforeEach
     void setUp() {
+
         paymentService = new PaymentService(
-                orderRepository,
-                paymentRepository,
-                reservationService,
+                paymentAttemptService,
+                paymentFinalizationService,
                 paymentProvider,
-                outboxEventService,
-                objectMapper,
-                false
+                paymentRepository
         );
 
-        lenient().when(order.getId()).thenReturn(10L);
-        lenient().when(order.getUser()).thenReturn(user);
-        lenient().when(user.getId()).thenReturn(1L);
+        Instant now = Instant.now();
 
-        lenient().when(order.getStatus())
-                .thenReturn(OrderStatus.PENDING_PAYMENT);
-        lenient().when(order.getTotalAmount())
-                .thenReturn(new BigDecimal("100.00"));
-        lenient().when(order.getItems())
-                .thenReturn(List.of(orderItem));
+        pendingResponse = new PaymentResponse(
+                100L,
+                10L,
+                new BigDecimal("100.00"),
+                PaymentStatus.PENDING,
+                null,
+                null,
+                now,
+                now
+        );
 
-        lenient().when(orderItem.getReservation())
-                .thenReturn(reservation);
-        lenient().when(reservation.getId())
-                .thenReturn(50L);
+        attempt = new PaymentAttemptService.PaymentAttempt(
+                100L,
+                10L,
+                1L,
+                idempotencyKey,
+                true,
+                pendingResponse
+        );
 
-        lenient().when(
-                orderRepository.findByIdAndUserIdForUpdate(10L, 1L)
-        ).thenReturn(Optional.of(order));
+        when(paymentAttemptService.initiatePayment(
+                10L, 1L, idempotencyKey
+        )).thenReturn(attempt);
+    }
 
-        lenient().when(
-                paymentRepository.findByIdempotencyKey("payment-key-1")
-        ).thenReturn(Optional.empty());
+    private Payment createPendingPayment() {
 
-        lenient().when(
-                paymentRepository.findByOrderId(10L)
-        ).thenReturn(Optional.empty());
+        Payment payment = mock(Payment.class);
+        Order order = mock(Order.class);
 
-        lenient().when(
-                paymentRepository.saveAndFlush(any(Payment.class))
-        ).thenAnswer(invocation -> invocation.getArgument(0));
+        when(payment.getId()).thenReturn(100L);
+        when(payment.getOrder()).thenReturn(order);
+        when(order.getId()).thenReturn(10L);
+        when(payment.getAmount()).thenReturn(new BigDecimal("100.00"));
+        when(payment.getStatus()).thenReturn(PaymentStatus.PENDING);
+        when(payment.getProviderReference()).thenReturn(null);
+        when(payment.getFailureReason()).thenReturn(null);
+        when(payment.getCreatedAt()).thenReturn(pendingResponse.createdAt());
+        when(payment.getUpdatedAt()).thenReturn(pendingResponse.updatedAt());
+
+        return payment;
     }
 
     @Test
-    void processPaymentShouldConfirmOrderAndFulfillReservations() {
-        when(paymentProvider.processPayment()).thenReturn(
-                new PaymentResult(
-                        true,
-                        "SIM-12345",
-                        null
-                )
+    void processPaymentShouldFinalizeApprovedPayment() {
+
+        PaymentResult providerResult = new PaymentResult(
+                PaymentResult.Outcome.APPROVED,
+                "SIM-12345",
+                null
         );
 
-        when(reservationService.fulfillAll(List.of(50L)))
-                .thenReturn(true);
+        PaymentResponse successResponse = new PaymentResponse(
+                100L, 10L, new BigDecimal("100.00"),
+                PaymentStatus.SUCCESS, "SIM-12345", null,
+                pendingResponse.createdAt(), Instant.now()
+        );
+
+        when(paymentProvider.processPayment(idempotencyKey))
+                .thenReturn(providerResult);
+
+        when(paymentFinalizationService.finalizePayment(100L, providerResult))
+                .thenReturn(successResponse);
 
         PaymentResponse response = paymentService.processPayment(
-                10L,
-                1L,
-                "payment-key-1"
+                10L, 1L, idempotencyKey
         );
 
         assertEquals(PaymentStatus.SUCCESS, response.status());
-        assertEquals(10L, response.orderId());
-        assertEquals(new BigDecimal("100.00"), response.amount());
         assertEquals("SIM-12345", response.providerReference());
         assertNull(response.failureReason());
 
-        verify(reservationService).fulfillAll(List.of(50L));
-        verify(order).confirm();
-
-        verify(paymentRepository, times(2))
-                .saveAndFlush(any(Payment.class));
-
-        verify(paymentProvider).processPayment();
-
-        verify(reservationService, never()).releaseAll(anyList());
-        verify(order, never()).cancel();
-
-        verify(outboxEventService).recordEvent(
-                eq("PAYMENT"),
-                nullable(Long.class),
-                eq("PAYMENT_SUCCEEDED"),
-                any()
+        verify(paymentAttemptService).initiatePayment(
+                10L, 1L, idempotencyKey
         );
-
-        verify(outboxEventService, never()).recordEvent(
-                eq("PAYMENT"),
-                nullable(Long.class),
-                eq("PAYMENT_FAILED"),
-                any()
+        verify(paymentProvider).processPayment(idempotencyKey);
+        verify(paymentFinalizationService).finalizePayment(
+                100L, providerResult
         );
+        verifyNoInteractions(paymentRepository);
     }
 
     @Test
-    void processPaymentShouldCancelOrderAndReleaseReservationsWhenProviderFails() {
-        paymentService = new PaymentService(
-                orderRepository,
-                paymentRepository,
-                reservationService,
-                paymentProvider,
-                outboxEventService,
-                objectMapper,
-                true
+    void processPaymentShouldFinalizeDeclinedPayment() {
+
+        PaymentResult providerResult = new PaymentResult(
+                PaymentResult.Outcome.DECLINED,
+                null,
+                "Insufficient funds"
         );
 
-        when(paymentProvider.processFailedPayment(
-                "Simulated payment failure"
-        )).thenReturn(
-                new PaymentResult(
-                        false,
-                        null,
-                        "Insufficient funds"
-                )
+        PaymentResponse failedResponse = new PaymentResponse(
+                100L, 10L, new BigDecimal("100.00"),
+                PaymentStatus.FAILED, null, "Insufficient funds",
+                pendingResponse.createdAt(), Instant.now()
         );
+
+        when(paymentProvider.processPayment(idempotencyKey))
+                .thenReturn(providerResult);
+
+        when(paymentFinalizationService.finalizePayment(100L, providerResult))
+                .thenReturn(failedResponse);
 
         PaymentResponse response = paymentService.processPayment(
-                10L,
-                1L,
-                "payment-key-1"
+                10L, 1L, idempotencyKey
         );
 
         assertEquals(PaymentStatus.FAILED, response.status());
         assertEquals("Insufficient funds", response.failureReason());
+
+        verify(paymentFinalizationService).finalizePayment(
+                100L, providerResult
+        );
+    }
+
+    @Test
+    void processPaymentShouldKeepPaymentPendingWhenProviderReturnsUnknown() {
+
+        PaymentResult providerResult = new PaymentResult(
+                PaymentResult.Outcome.UNKNOWN, null, null
+        );
+
+        when(paymentProvider.processPayment(idempotencyKey))
+                .thenReturn(providerResult);
+
+        Payment pendingPayment = createPendingPayment();
+
+        when(paymentRepository.findById(100L))
+                .thenReturn(Optional.of(pendingPayment));
+
+        PaymentResponse response = paymentService.processPayment(
+                10L, 1L, idempotencyKey
+        );
+
+        assertEquals(PaymentStatus.PENDING, response.status());
         assertNull(response.providerReference());
 
-        verify(reservationService).releaseAll(List.of(50L));
-        verify(order).cancel();
-
-        verify(paymentProvider).processFailedPayment(
-                "Simulated payment failure"
-        );
-
-        verify(reservationService, never()).fulfillAll(anyList());
-        verify(order, never()).confirm();
-
-        verify(outboxEventService).recordEvent(
-                eq("PAYMENT"),
-                nullable(Long.class),
-                eq("PAYMENT_FAILED"),
-                any()
-        );
-
-        verify(outboxEventService, never()).recordEvent(
-                eq("PAYMENT"),
-                nullable(Long.class),
-                eq("PAYMENT_SUCCEEDED"),
-                any()
-        );
+        verify(paymentProvider).processPayment(idempotencyKey);
+        verify(paymentFinalizationService, never())
+                .finalizePayment(any(), any());
     }
 
     @Test
-    void processPaymentShouldFailWhenReservationsAreExpired() {
-        when(paymentProvider.processPayment()).thenReturn(
-                new PaymentResult(
-                        true,
-                        "SIM-12345",
-                        null
-                )
-        );
+    void processPaymentShouldKeepPaymentPendingWhenProviderThrowsException() {
 
-        when(reservationService.fulfillAll(List.of(50L)))
-                .thenReturn(false);
+        when(paymentProvider.processPayment(idempotencyKey))
+                .thenThrow(new RuntimeException("Provider unavailable"));
+
+        Payment pendingPayment = createPendingPayment();
+
+        when(paymentRepository.findById(100L))
+                .thenReturn(Optional.of(pendingPayment));
 
         PaymentResponse response = paymentService.processPayment(
-                10L,
-                1L,
-                "payment-key-1"
+                10L, 1L, idempotencyKey
         );
 
-        assertEquals(PaymentStatus.FAILED, response.status());
-        assertEquals(
-                "One or more inventory reservations expired or became invalid",
-                response.failureReason()
-        );
+        assertEquals(PaymentStatus.PENDING, response.status());
+        assertNull(response.providerReference());
 
-        verify(reservationService).fulfillAll(List.of(50L));
-        verify(order).cancel();
-
-        verify(order, never()).confirm();
-        verify(reservationService, never()).releaseAll(anyList());
-
-        verify(outboxEventService).recordEvent(
-                eq("PAYMENT"),
-                nullable(Long.class),
-                eq("PAYMENT_FAILED"),
-                any()
-        );
-
-        verify(outboxEventService, never()).recordEvent(
-                eq("PAYMENT"),
-                nullable(Long.class),
-                eq("PAYMENT_SUCCEEDED"),
-                any()
-        );
+        verify(paymentProvider).processPayment(idempotencyKey);
+        verify(paymentFinalizationService, never())
+                .finalizePayment(any(), any());
     }
 
     @Test
-    void processPaymentShouldReturnExistingPaymentForSameIdempotencyKey() {
-        Payment existingPayment = mock(Payment.class);
+    void processPaymentShouldReturnPendingWhenFinalizationFails() {
 
-        when(existingPayment.getOrder()).thenReturn(order);
-        when(existingPayment.getId()).thenReturn(100L);
-        when(existingPayment.getAmount())
-                .thenReturn(new BigDecimal("100.00"));
-        when(existingPayment.getStatus())
-                .thenReturn(PaymentStatus.SUCCESS);
-        when(existingPayment.getProviderReference())
-                .thenReturn("SIM-EXISTING");
-        when(existingPayment.getFailureReason()).thenReturn(null);
+        PaymentResult providerResult = new PaymentResult(
+                PaymentResult.Outcome.APPROVED,
+                "SIM-12345",
+                null
+        );
 
-        when(paymentRepository.findByIdempotencyKey("payment-key-1"))
-                .thenReturn(Optional.of(existingPayment));
+        when(paymentProvider.processPayment(idempotencyKey))
+                .thenReturn(providerResult);
+
+        when(paymentFinalizationService.finalizePayment(100L, providerResult))
+                .thenThrow(new RuntimeException("Outbox insert failed"));
+
+        Payment pendingPayment = createPendingPayment();
+
+        when(paymentRepository.findById(100L))
+                .thenReturn(Optional.of(pendingPayment));
 
         PaymentResponse response = paymentService.processPayment(
-                10L,
-                1L,
-                "payment-key-1"
+                10L, 1L, idempotencyKey
         );
 
-        assertEquals(100L, response.paymentId());
-        assertEquals(PaymentStatus.SUCCESS, response.status());
-        assertEquals("SIM-EXISTING", response.providerReference());
+        assertEquals(PaymentStatus.PENDING, response.status());
+        assertNull(response.providerReference());
 
-        verify(paymentRepository, never())
-                .saveAndFlush(any(Payment.class));
-
-        verifyNoInteractions(paymentProvider);
-        verifyNoInteractions(reservationService);
-        verifyNoInteractions(outboxEventService);
-
-        verify(order, never()).confirm();
-        verify(order, never()).cancel();
+        verify(paymentFinalizationService).finalizePayment(
+                100L, providerResult
+        );
     }
 
     @Test
-    void processPaymentShouldRejectIdempotencyKeyUsedForAnotherOrder() {
-        Order anotherOrder = mock(Order.class);
-        Payment existingPayment = mock(Payment.class);
+    void processPaymentShouldNotCallProviderForExistingPendingAttempt() {
 
-        when(anotherOrder.getId()).thenReturn(20L);
-        when(existingPayment.getOrder()).thenReturn(anotherOrder);
+        PaymentAttemptService.PaymentAttempt existingAttempt =
+                new PaymentAttemptService.PaymentAttempt(
+                        100L, 10L, 1L, idempotencyKey, false, pendingResponse
+                );
 
-        when(paymentRepository.findByIdempotencyKey("payment-key-1"))
-                .thenReturn(Optional.of(existingPayment));
+        when(paymentAttemptService.initiatePayment(
+                10L, 1L, idempotencyKey
+        )).thenReturn(existingAttempt);
 
-        assertThrows(
-                IllegalStateException.class,
-                () -> paymentService.processPayment(
-                        10L,
-                        1L,
-                        "payment-key-1"
-                )
+        PaymentResponse response = paymentService.processPayment(
+                10L, 1L, idempotencyKey
         );
 
-        verify(paymentRepository, never())
-                .saveAndFlush(any(Payment.class));
+        assertEquals(PaymentStatus.PENDING, response.status());
 
         verifyNoInteractions(paymentProvider);
-        verifyNoInteractions(reservationService);
-        verifyNoInteractions(outboxEventService);
+        verifyNoInteractions(paymentFinalizationService);
+        verifyNoInteractions(paymentRepository);
     }
 
     @Test
     void processPaymentShouldRejectOrderNotOwnedByUser() {
-        when(orderRepository.findByIdAndUserIdForUpdate(10L, 1L))
-                .thenReturn(Optional.empty());
+
+        when(paymentAttemptService.initiatePayment(
+                10L, 1L, idempotencyKey
+        )).thenThrow(
+                new EntityNotFoundException("Order not found")
+        );
 
         assertThrows(
                 EntityNotFoundException.class,
                 () -> paymentService.processPayment(
-                        10L,
-                        1L,
-                        "payment-key-1"
+                        10L, 1L, idempotencyKey
                 )
         );
 
         verifyNoInteractions(paymentProvider);
-        verifyNoInteractions(reservationService);
-        verifyNoInteractions(outboxEventService);
-
-        verify(paymentRepository, never())
-                .saveAndFlush(any(Payment.class));
+        verifyNoInteractions(paymentFinalizationService);
+        verifyNoInteractions(paymentRepository);
     }
 }

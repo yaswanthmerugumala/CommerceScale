@@ -2,14 +2,17 @@ package com.commercescale.payment.provider;
 
 public interface PaymentProvider {
 
-    PaymentResult processPayment();
-
-    PaymentResult processFailedPayment(String failureReason);
+    PaymentResult processPayment(String idempotencyKey);
 
     record PaymentResult(
-            boolean successful,
+            Outcome outcome,
             String providerReference,
             String failureReason
     ) {
+        public enum Outcome {
+            APPROVED,
+            DECLINED,
+            UNKNOWN
+        }
     }
 }

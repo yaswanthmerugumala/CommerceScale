@@ -1,311 +1,139 @@
 
 package com.commercescale.payment.service;
 
-import com.commercescale.inventory.service.ReservationService;
-import com.commercescale.order.entity.Order;
-import com.commercescale.order.entity.OrderItem;
-import com.commercescale.order.entity.OrderStatus;
-import com.commercescale.order.repository.OrderRepository;
-import com.commercescale.outbox.service.OutboxEventService;
 import com.commercescale.payment.dto.PaymentResponse;
 import com.commercescale.payment.entity.Payment;
-import com.commercescale.payment.repository.PaymentRepository;
 import com.commercescale.payment.provider.PaymentProvider;
 import com.commercescale.payment.provider.PaymentProvider.PaymentResult;
+import com.commercescale.payment.repository.PaymentRepository;
 
 import jakarta.persistence.EntityNotFoundException;
 
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
-
-import java.util.List;
-import java.util.Objects;
 
 @Service
 public class PaymentService {
 
-    private final OrderRepository orderRepository;
-    private final PaymentRepository paymentRepository;
-    private final ReservationService reservationService;
+    private static final Logger log =
+            LoggerFactory.getLogger(PaymentService.class);
+
+    private final PaymentAttemptService paymentAttemptService;
+    private final PaymentFinalizationService paymentFinalizationService;
     private final PaymentProvider paymentProvider;
-    private final OutboxEventService outboxEventService;
-    private final ObjectMapper objectMapper;
-    private final boolean simulateFailure;
+    private final PaymentRepository paymentRepository;
 
     public PaymentService(
-            OrderRepository orderRepository,
-            PaymentRepository paymentRepository,
-            ReservationService reservationService,
+            PaymentAttemptService paymentAttemptService,
+            PaymentFinalizationService paymentFinalizationService,
             PaymentProvider paymentProvider,
-            OutboxEventService outboxEventService,
-            ObjectMapper objectMapper,
-            @Value("${app.payment.simulate-failure:false}")
-            boolean simulateFailure
+            PaymentRepository paymentRepository
     ) {
-        this.orderRepository = orderRepository;
-        this.paymentRepository = paymentRepository;
-        this.reservationService = reservationService;
+        this.paymentAttemptService = paymentAttemptService;
+        this.paymentFinalizationService = paymentFinalizationService;
         this.paymentProvider = paymentProvider;
-        this.outboxEventService = outboxEventService;
-        this.objectMapper = objectMapper;
-        this.simulateFailure = simulateFailure;
+        this.paymentRepository = paymentRepository;
     }
 
-    @Transactional
+    /*
+     * Intentionally not @Transactional.
+     *
+     * The attempt and finalization services own separate transactions.
+     * The provider call must happen between those transactions.
+     */
     public PaymentResponse processPayment(
             Long orderId,
             Long userId,
             String idempotencyKey
     ) {
 
-        // Normalize idempotency key.
         if (idempotencyKey != null) {
             idempotencyKey = idempotencyKey.trim();
         }
 
-        validateRequest(orderId, userId, idempotencyKey);
-
-        // Lock order to prevent concurrent payment processing.
-        Order order = orderRepository
-                .findByIdAndUserIdForUpdate(orderId, userId)
-                .orElseThrow(() ->
-                        new EntityNotFoundException("Order not found")
+        PaymentAttemptService.PaymentAttempt attempt =
+                paymentAttemptService.initiatePayment(
+                        orderId,
+                        userId,
+                        idempotencyKey
                 );
 
-        // Check existing payment by idempotency key.
-        var existingByKey =
-                paymentRepository.findByIdempotencyKey(idempotencyKey);
-
-        if (existingByKey.isPresent()) {
-
-            Payment existingPayment = existingByKey.get();
-
-            if (!Objects.equals(
-                    existingPayment.getOrder().getId(),
-                    orderId
-            )) {
-                throw new IllegalStateException(
-                        "Idempotency key has already been used"
-                );
-            }
-
-            return toResponse(existingPayment);
+        // Existing attempts are returned without another provider call.
+        if (!attempt.shouldCallProvider()) {
+            return attempt.response();
         }
 
-        // Prevent duplicate payments for the same order.
-        var existingByOrder =
-                paymentRepository.findByOrderId(orderId);
-
-        if (existingByOrder.isPresent()) {
-            throw new IllegalStateException(
-                    "A payment has already been initiated for this order"
-            );
-        }
-
-        // Validate order status.
-        if (order.getStatus() != OrderStatus.PENDING_PAYMENT) {
-            throw new IllegalStateException(
-                    "Only pending-payment orders can be paid"
-            );
-        }
-
-        if (order.getItems() == null || order.getItems().isEmpty()) {
-            throw new IllegalStateException(
-                    "An order without items cannot be paid"
-            );
-        }
-
-        // Validate inventory reservations.
-        List<Long> reservationIds = order.getItems()
-                .stream()
-                .map(OrderItem::getReservation)
-                .filter(Objects::nonNull)
-                .map(reservation -> reservation.getId())
-                .filter(Objects::nonNull)
-                .distinct()
-                .toList();
-
-        if (reservationIds.size() != order.getItems().size()) {
-            throw new IllegalStateException(
-                    "One or more order items have invalid reservations"
-            );
-        }
-
-        // Create payment record.
-        Payment payment = new Payment(order, idempotencyKey);
+        PaymentResult providerResult;
 
         try {
-            payment = paymentRepository.saveAndFlush(payment);
-        } catch (DataIntegrityViolationException exception) {
-            throw new IllegalStateException(
-                    "A payment already exists for this order or idempotency key",
+            // External call occurs outside a database transaction.
+            providerResult = paymentProvider.processPayment(
+                    attempt.idempotencyKey()
+            );
+        } catch (RuntimeException exception) {
+
+            log.warn(
+                    "Payment provider call failed for payment {}. "
+                            + "Payment remains pending for reconciliation.",
+                    attempt.paymentId(),
                     exception
             );
+
+            return findPaymentResponse(attempt.paymentId());
         }
 
-        // Process simulated payment.
-        PaymentResult providerResult =
-                simulateFailure
-                        ? paymentProvider.processFailedPayment(
-                        "Simulated payment failure"
-                )
-                        : paymentProvider.processPayment();
+        // An absent or incomplete response is not proof of a decline.
+        if (providerResult == null
+                || providerResult.outcome() == null
+                || providerResult.outcome() == PaymentResult.Outcome.UNKNOWN) {
 
-        if (providerResult == null) {
-            throw new IllegalStateException(
-                    "Payment provider returned an invalid response"
+            log.warn(
+                    "Payment provider returned an unknown result for payment {}",
+                    attempt.paymentId()
             );
+
+            return findPaymentResponse(attempt.paymentId());
         }
 
-        // Handle declined payment.
-        if (!providerResult.successful()) {
+        // An approval without a reference is also ambiguous.
+        if (providerResult.outcome() == PaymentResult.Outcome.APPROVED
+                && (providerResult.providerReference() == null
+                || providerResult.providerReference().isBlank())) {
 
-            reservationService.releaseAll(reservationIds);
-
-            order.cancel();
-
-            String failureReason =
-                    providerResult.failureReason() == null
-                            || providerResult.failureReason().isBlank()
-                            ? "Payment was declined by the provider"
-                            : providerResult.failureReason();
-
-            payment.markFailed(failureReason);
-
-            paymentRepository.saveAndFlush(payment);
-
-            recordPaymentEvent(payment, "PAYMENT_FAILED");
-
-            return toResponse(payment);
-        }
-
-        // Validate successful provider response.
-        if (providerResult.providerReference() == null
-                || providerResult.providerReference().isBlank()) {
-
-            throw new IllegalStateException(
-                    "Successful payment response has no provider reference"
+            log.warn(
+                    "Payment provider approved payment {} without a reference. "
+                            + "Payment remains pending.",
+                    attempt.paymentId()
             );
+
+            return findPaymentResponse(attempt.paymentId());
         }
 
-        // Fulfill inventory reservations.
-        boolean reservationsFulfilled =
-                reservationService.fulfillAll(reservationIds);
-
-        if (!reservationsFulfilled) {
-
-            String failureReason =
-                    "One or more inventory reservations expired or became invalid";
-
-            // Inventory cannot be fulfilled, so cancel the order.
-            order.cancel();
-
-            // Match the current test's expected behavior.
-            payment.markFailed(failureReason);
-
-            paymentRepository.saveAndFlush(payment);
-
-            // Record the failure in the transactional outbox.
-            recordPaymentEvent(payment, "PAYMENT_FAILED");
-
-            return toResponse(payment);
-        }
-
-        // Confirm order.
-        order.confirm();
-
-        // Mark payment successful.
-        payment.markSuccessful(
-                providerResult.providerReference()
-        );
-
-        paymentRepository.saveAndFlush(payment);
-
-        // Record transactional outbox event.
-        recordPaymentEvent(payment, "PAYMENT_SUCCEEDED");
-
-        return toResponse(payment);
-    }
-
-    private void validateRequest(
-            Long orderId,
-            Long userId,
-            String idempotencyKey
-    ) {
-
-        if (orderId == null || orderId <= 0) {
-            throw new IllegalArgumentException(
-                    "Valid order ID is required"
+        try {
+            return paymentFinalizationService.finalizePayment(
+                    attempt.paymentId(),
+                    providerResult
             );
-        }
+        } catch (RuntimeException exception) {
 
-        if (userId == null || userId <= 0) {
-            throw new IllegalArgumentException(
-                    "Valid user ID is required"
+            log.error(
+                    "Could not finalize payment {}. "
+                            + "Payment remains pending if finalization rolled back.",
+                    attempt.paymentId(),
+                    exception
             );
-        }
 
-        if (idempotencyKey == null
-                || idempotencyKey.isBlank()
-                || idempotencyKey.length() > 100) {
-
-            throw new IllegalArgumentException(
-                    "A valid idempotency key is required"
-            );
+            return findPaymentResponse(attempt.paymentId());
         }
     }
 
-    private void recordPaymentEvent(
-            Payment payment,
-            String eventType
-    ) {
+    private PaymentResponse findPaymentResponse(Long paymentId) {
 
-        ObjectNode payload = objectMapper.createObjectNode();
-
-        payload.put("paymentId", payment.getId());
-        payload.put("orderId", payment.getOrder().getId());
-
-        payload.put(
-                "userId",
-                payment.getOrder().getUser().getId()
-        );
-
-        payload.put(
-                "email",
-                payment.getOrder().getUser().getEmail()
-        );
-
-        payload.put("amount", payment.getAmount());
-        payload.put("status", payment.getStatus().name());
-
-        if (payment.getProviderReference() != null) {
-            payload.put(
-                    "providerReference",
-                    payment.getProviderReference()
-            );
-        }
-
-        if (payment.getFailureReason() != null) {
-            payload.put(
-                    "failureReason",
-                    payment.getFailureReason()
-            );
-        }
-
-        outboxEventService.recordEvent(
-                "PAYMENT",
-                payment.getId(),
-                eventType,
-                payload
-        );
-    }
-
-    private PaymentResponse toResponse(Payment payment) {
+        Payment payment = paymentRepository.findById(paymentId)
+                .orElseThrow(() ->
+                        new EntityNotFoundException("Payment not found")
+                );
 
         return new PaymentResponse(
                 payment.getId(),

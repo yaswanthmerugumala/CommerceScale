@@ -10,6 +10,7 @@ public class Reservation {
 
     public enum Status {
         ACTIVE,
+        PAYMENT_PENDING,
         RELEASED,
         FULFILLED,
         EXPIRED
@@ -125,5 +126,41 @@ public class Reservation {
         }
 
         this.status = Status.EXPIRED;
+    }
+
+    public void markPaymentPending() {
+        if (status != Status.ACTIVE) {
+            throw new IllegalStateException(
+                    "Only active reservations can enter payment pending"
+            );
+        }
+
+        if (!expiresAt.isAfter(Instant.now())) {
+            throw new IllegalStateException(
+                    "Expired reservations cannot enter payment pending"
+            );
+        }
+
+        this.status = Status.PAYMENT_PENDING;
+    }
+
+    public void releaseAfterPaymentFailure() {
+        if (status != Status.PAYMENT_PENDING) {
+            throw new IllegalStateException(
+                    "Only payment-pending reservations can be released after payment failure"
+            );
+        }
+
+        this.status = Status.RELEASED;
+    }
+
+    public void fulfillAfterPaymentSuccess() {
+        if (status != Status.PAYMENT_PENDING) {
+            throw new IllegalStateException(
+                    "Only payment-pending reservations can be fulfilled after payment success"
+            );
+        }
+
+        this.status = Status.FULFILLED;
     }
 }
