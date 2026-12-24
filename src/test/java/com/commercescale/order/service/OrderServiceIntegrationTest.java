@@ -474,4 +474,139 @@ class OrderServiceIntegrationTest {
 
         return inventoryRepository.saveAndFlush(inventory);
     }
+
+    @Test
+    void concurrentCartUpdateAndCheckoutShouldPreserveConsistentQuantity()
+            throws Exception {
+
+        User user = createUser();
+        Product product = createProduct();
+        Inventory inventory = createInventory(product, 10);
+
+        cartService.addItem(user.getId(), product.getId(), 2);
+
+        long ordersBefore = orderRepository.count();
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        Future<Integer> updateFuture;
+        Future<OrderResponse> checkoutFuture;
+
+        try {
+            updateFuture = executor.submit(() -> {
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException(
+                            "Update start signal timed out"
+                    );
+                }
+
+                try {
+                    var response = cartService.updateItem(
+                            user.getId(),
+                            product.getId(),
+                            5
+                    );
+
+                    return response.get(0).quantity();
+
+                } catch (EntityNotFoundException exception) {
+                    // Checkout committed first and removed the cart item.
+                    return -1;
+                }
+            });
+
+            checkoutFuture = executor.submit(() -> {
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException(
+                            "Checkout start signal timed out"
+                    );
+                }
+
+                return orderService.checkout(user.getId());
+            });
+
+            assertTrue(
+                    ready.await(10, TimeUnit.SECONDS),
+                    "Both operations should become ready"
+            );
+
+            start.countDown();
+
+            int updateResult = updateFuture.get(30, TimeUnit.SECONDS);
+            OrderResponse checkoutResponse =
+                    checkoutFuture.get(30, TimeUnit.SECONDS);
+
+            assertTrue(
+                    updateResult == 5 || updateResult == -1,
+                    "Update must either succeed or find the item removed"
+            );
+
+            assertEquals(1, checkoutResponse.items().size());
+
+            int orderedQuantity =
+                    checkoutResponse.items().get(0).quantity();
+
+            if (updateResult == 5) {
+                assertEquals(
+                        5,
+                        orderedQuantity,
+                        "Checkout must see the committed cart update"
+                );
+            } else {
+                assertEquals(
+                        2,
+                        orderedQuantity,
+                        "Checkout must preserve the original quantity"
+                );
+            }
+
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+
+        // Exactly one order should have been created.
+        assertEquals(
+                ordersBefore + 1,
+                orderRepository.count()
+        );
+
+        OrderResponse persistedOrder = orderService.getOrder(
+                checkoutFuture.get(30, TimeUnit.SECONDS).orderId(),
+                user.getId()
+        );
+
+        int finalQuantity = persistedOrder.items().get(0).quantity();
+
+        // Inventory must agree with the order quantity.
+        Inventory updatedInventory = inventoryRepository
+                .findByProductId(product.getId())
+                .orElseThrow();
+
+        assertEquals(
+                10 - finalQuantity,
+                updatedInventory.getAvailableQuantity()
+        );
+
+        assertEquals(
+                finalQuantity,
+                updatedInventory.getReservedQuantity()
+        );
+
+        assertEquals(
+                1,
+                reservationRepository
+                        .findAllByInventoryId(inventory.getId())
+                        .size()
+        );
+
+        assertTrue(cartService.getCart(user.getId()).isEmpty());
+    }
 }
