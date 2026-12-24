@@ -18,7 +18,9 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import javax.sql.DataSource;
 import java.math.BigDecimal;
+import java.sql.Connection;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -74,6 +76,9 @@ class ReservationServiceTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private DataSource dataSource;
 
     @Test
     void concurrentReleaseOfSameReservation_shouldReleaseExactlyOnce()
@@ -454,6 +459,208 @@ class ReservationServiceTest {
         assertEquals(0, finalInventory.getReservedQuantity());
 
         assertReservedInventoryMatchesReservations(finalInventory.getId());
+    }
+
+    @Test
+    void paymentPendingReservation_shouldNotBeExpiredOrReleaseInventory() {
+
+        String sku = "PAYMENT-PENDING-EXPIRY-" + UUID.randomUUID();
+
+        Product product = productRepository.saveAndFlush(
+                new Product(
+                        "Payment Pending Product",
+                        "Product for payment pending expiry testing",
+                        sku,
+                        new BigDecimal("100.00")
+                )
+        );
+
+        Inventory inventory = inventoryRepository.saveAndFlush(
+                new Inventory(product, 5)
+        );
+
+        ReservationResponse createdReservation =
+                reservationService.reserve(product.getId(), 2);
+
+        Long reservationId = createdReservation.id();
+
+        assertTrue(
+                reservationService.protectAllForPayment(
+                        List.of(reservationId)
+                )
+        );
+
+        jdbcTemplate.update(
+                "UPDATE reservations SET expires_at = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minusSeconds(60)),
+                reservationId
+        );
+
+        int expirationCount =
+                reservationExpirationService.expireOverdueReservations();
+
+        assertEquals(0, expirationCount);
+
+        Reservation savedReservation = reservationRepository
+                .findById(reservationId)
+                .orElseThrow();
+
+        assertEquals(
+                Reservation.Status.PAYMENT_PENDING,
+                savedReservation.getStatus()
+        );
+
+        Inventory savedInventory = inventoryRepository
+                .findByProductId(product.getId())
+                .orElseThrow();
+
+        assertEquals(3, savedInventory.getAvailableQuantity());
+        assertEquals(2, savedInventory.getReservedQuantity());
+
+        assertReservedInventoryMatchesReservations(inventory.getId());
+    }
+
+    @Test
+    void expirationWorkerShouldSkipReservationProtectedWhileWaitingForInventoryLock()
+            throws Exception {
+
+        String sku = "EXPIRY-PAYMENT-RACE-" + UUID.randomUUID();
+
+        Product product = productRepository.saveAndFlush(
+                new Product(
+                        "Expiry Payment Race Product",
+                        "Product for expiry and payment concurrency testing",
+                        sku,
+                        new BigDecimal("100.00")
+                )
+        );
+
+        Inventory inventory = inventoryRepository.saveAndFlush(
+                new Inventory(product, 5)
+        );
+
+        ReservationResponse createdReservation =
+                reservationService.reserve(product.getId(), 2);
+
+        Long reservationId = createdReservation.id();
+
+        jdbcTemplate.update(
+                "UPDATE reservations SET expires_at = ? WHERE id = ?",
+                Timestamp.from(Instant.now().minusSeconds(60)),
+                reservationId
+        );
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+
+        try (Connection blocker = dataSource.getConnection()) {
+
+            blocker.setAutoCommit(false);
+
+            int blockerPid;
+
+            try (var statement = blocker.createStatement();
+                 var result = statement.executeQuery(
+                         "SELECT pg_backend_pid()"
+                 )) {
+                assertTrue(result.next());
+                blockerPid = result.getInt(1);
+            }
+
+            // Hold the inventory lock so the expiry worker must wait.
+            try (var statement = blocker.prepareStatement(
+                    "SELECT id FROM inventory WHERE id = ? FOR UPDATE"
+            )) {
+                statement.setLong(1, inventory.getId());
+
+                try (var result = statement.executeQuery()) {
+                    assertTrue(result.next());
+                }
+            }
+
+            Future<Integer> expiration = executor.submit(
+                    reservationExpirationService::expireOverdueReservations
+            );
+
+            // Confirm PostgreSQL reports the expiry worker waiting
+            // on the inventory lock held by this transaction.
+            long deadline = System.nanoTime()
+                    + TimeUnit.SECONDS.toNanos(10);
+
+            boolean workerBlocked = false;
+
+            while (System.nanoTime() < deadline) {
+
+                Integer waitingSessions = jdbcTemplate.queryForObject(
+                        """
+                        SELECT COUNT(*)
+                        FROM pg_stat_activity
+                        WHERE datname = current_database()
+                          AND wait_event_type = 'Lock'
+                          AND ? = ANY(pg_blocking_pids(pid))
+                        """,
+                        Integer.class,
+                        blockerPid
+                );
+
+                if (waitingSessions != null && waitingSessions > 0) {
+                    workerBlocked = true;
+                    break;
+                }
+
+                Thread.sleep(25);
+            }
+
+            assertTrue(
+                    workerBlocked,
+                    "Expiry worker should be blocked by the inventory lock"
+            );
+
+            // Simulate payment protection winning while expiry waits.
+            try (var statement = blocker.prepareStatement(
+                    """
+                    UPDATE reservations
+                    SET status = 'PAYMENT_PENDING'
+                    WHERE id = ?
+                    """
+            )) {
+                statement.setLong(1, reservationId);
+                assertEquals(1, statement.executeUpdate());
+            }
+
+            blocker.commit();
+
+            // The expiry worker must recheck the status after acquiring
+            // the inventory lock and skip this reservation.
+            assertEquals(0, expiration.get(20, TimeUnit.SECONDS));
+
+            Reservation savedReservation = reservationRepository
+                    .findById(reservationId)
+                    .orElseThrow();
+
+            assertEquals(
+                    Reservation.Status.PAYMENT_PENDING,
+                    savedReservation.getStatus()
+            );
+
+            Inventory savedInventory = inventoryRepository
+                    .findByProductId(product.getId())
+                    .orElseThrow();
+
+            assertEquals(3, savedInventory.getAvailableQuantity());
+            assertEquals(2, savedInventory.getReservedQuantity());
+
+            assertReservedInventoryMatchesReservations(
+                    savedInventory.getId()
+            );
+
+        } finally {
+            executor.shutdownNow();
+
+            assertTrue(
+                    executor.awaitTermination(10, TimeUnit.SECONDS),
+                    "Executor should terminate"
+            );
+        }
     }
 
     @Test
