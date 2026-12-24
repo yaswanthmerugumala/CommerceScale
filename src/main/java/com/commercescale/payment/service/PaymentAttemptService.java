@@ -12,10 +12,12 @@ import com.commercescale.payment.repository.PaymentRepository;
 
 import jakarta.persistence.EntityNotFoundException;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
@@ -25,15 +27,25 @@ public class PaymentAttemptService {
     private final OrderRepository orderRepository;
     private final PaymentRepository paymentRepository;
     private final ReservationService reservationService;
+    private final long reconciliationStaleAfterMs;
 
     public PaymentAttemptService(
             OrderRepository orderRepository,
             PaymentRepository paymentRepository,
-            ReservationService reservationService
+            ReservationService reservationService,
+            @Value("${app.payment.reconciliation.stale-after-ms:120000}")
+            long reconciliationStaleAfterMs
     ) {
+        if (reconciliationStaleAfterMs <= 0) {
+            throw new IllegalArgumentException(
+                    "Reconciliation stale-after duration must be positive"
+            );
+        }
+
         this.orderRepository = orderRepository;
         this.paymentRepository = paymentRepository;
         this.reservationService = reservationService;
+        this.reconciliationStaleAfterMs = reconciliationStaleAfterMs;
     }
 
     @Transactional
@@ -121,6 +133,11 @@ public class PaymentAttemptService {
         }
 
         Payment payment = new Payment(order, idempotencyKey);
+
+        // Schedule the first reconciliation attempt after the stale period.
+        payment.scheduleNextReconciliation(
+                Instant.now().plusMillis(reconciliationStaleAfterMs)
+        );
 
         try {
             payment = paymentRepository.saveAndFlush(payment);

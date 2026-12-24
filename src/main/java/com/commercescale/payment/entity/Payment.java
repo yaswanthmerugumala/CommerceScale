@@ -103,6 +103,12 @@ public class Payment {
     )
     private Instant updatedAt;
 
+    @Column(
+            name = "next_reconciliation_at",
+            nullable = false
+    )
+    private Instant nextReconciliationAt;
+
     protected Payment() {
     }
 
@@ -199,6 +205,21 @@ public class Payment {
         this.status = PaymentStatus.FAILED;
     }
 
+    public void scheduleNextReconciliation(Instant nextAttemptAt) {
+
+        ensurePending();
+
+        if (nextAttemptAt == null
+                || !nextAttemptAt.isAfter(Instant.now())) {
+
+            throw new IllegalArgumentException(
+                    "Next reconciliation time must be in the future"
+            );
+        }
+
+        this.nextReconciliationAt = nextAttemptAt;
+    }
+
     private void ensurePending() {
 
         if (status != PaymentStatus.PENDING) {
@@ -215,6 +236,10 @@ public class Payment {
 
         createdAt = now;
         updatedAt = now;
+
+        if (nextReconciliationAt == null) {
+            nextReconciliationAt = now;
+        }
     }
 
     @PreUpdate
@@ -257,5 +282,9 @@ public class Payment {
 
     public Instant getUpdatedAt() {
         return updatedAt;
+    }
+
+    public Instant getNextReconciliationAt() {
+        return nextReconciliationAt;
     }
 }
