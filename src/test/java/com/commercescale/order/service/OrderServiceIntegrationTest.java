@@ -410,6 +410,98 @@ class OrderServiceIntegrationTest {
     }
 
     @Test
+    void concurrentFirstCartItemsShouldCreateOnlyOneCart()
+            throws Exception {
+
+        User user = createUser();
+        Product firstProduct = createProduct();
+        Product secondProduct = createProduct();
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            Future<?> firstAdd = executor.submit(() -> {
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException(
+                            "First cart addition timed out"
+                    );
+                }
+
+                cartService.addItem(
+                        user.getId(),
+                        firstProduct.getId(),
+                        2
+                );
+
+                return null;
+            });
+
+            Future<?> secondAdd = executor.submit(() -> {
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException(
+                            "Second cart addition timed out"
+                    );
+                }
+
+                cartService.addItem(
+                        user.getId(),
+                        secondProduct.getId(),
+                        3
+                );
+
+                return null;
+            });
+
+            assertTrue(
+                    ready.await(10, TimeUnit.SECONDS),
+                    "Both cart additions should become ready"
+            );
+
+            start.countDown();
+
+            firstAdd.get(30, TimeUnit.SECONDS);
+            secondAdd.get(30, TimeUnit.SECONDS);
+
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+
+        // Both products must exist in the same cart.
+        assertEquals(2, cartService.getCart(user.getId()).size());
+
+        // The database must contain exactly one cart for this user.
+        Integer cartCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM carts WHERE user_id = ?",
+                Integer.class,
+                user.getId()
+        );
+
+        assertEquals(1, cartCount);
+
+        // Both cart items must be persisted.
+        Integer itemCount = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM cart_items ci
+                JOIN carts c ON c.id = ci.cart_id
+                WHERE c.user_id = ?
+                """,
+                Integer.class,
+                user.getId()
+        );
+
+        assertEquals(2, itemCount);
+    }
+
+    @Test
     void customerShouldNotRetrieveAnotherUsersOrder() {
 
         User firstUser = createUser();
