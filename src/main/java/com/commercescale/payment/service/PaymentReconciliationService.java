@@ -1,4 +1,3 @@
-
 package com.commercescale.payment.service;
 
 import com.commercescale.payment.provider.PaymentProvider;
@@ -7,7 +6,6 @@ import com.commercescale.payment.provider.PaymentProvider.PaymentResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.Optional;
@@ -27,18 +25,8 @@ public class PaymentReconciliationService {
             PaymentReconciliationClaimService claimService,
             PaymentProvider paymentProvider,
             PaymentFinalizationService finalizationService,
-            PaymentReconciliationRetryService retryService,
-            @Value("${app.payment.reconciliation.stale-after-ms:120000}")
-            long staleAfterMs,
-            @Value("${app.payment.reconciliation.retry-delay-ms:120000}")
-            long retryDelayMs
+            PaymentReconciliationRetryService retryService
     ) {
-        if (staleAfterMs <= 0 || retryDelayMs <= 0) {
-            throw new IllegalArgumentException(
-                    "Reconciliation thresholds must be positive"
-            );
-        }
-
         this.claimService = claimService;
         this.paymentProvider = paymentProvider;
         this.finalizationService = finalizationService;
@@ -46,7 +34,6 @@ public class PaymentReconciliationService {
     }
 
     public void reconcileStalePayments() {
-
         int finalized = 0;
         int unresolved = 0;
         int errors = 0;
@@ -55,13 +42,11 @@ public class PaymentReconciliationService {
         int batchSize = claimService.getBatchSize();
 
         log.info(
-                "Starting payment reconciliation. Maximum batch size: {}",
+                "Starting payment reconciliation. Batch size: {}",
                 batchSize
         );
 
         while (processed < batchSize) {
-
-            // Each claim is committed before the provider lookup.
             Optional<ClaimedPayment> nextClaim =
                     claimService.claimNextDuePayment();
 
@@ -73,20 +58,17 @@ public class PaymentReconciliationService {
             processed++;
 
             try {
-                PaymentResult result = paymentProvider.lookupPayment(
-                        claimed.idempotencyKey()
-                );
+                PaymentResult result =
+                        paymentProvider.lookupPayment(
+                                claimed.idempotencyKey()
+                        );
 
                 if (result == null
                         || result.outcome() == null
                         || result.outcome()
                         == PaymentResult.Outcome.UNKNOWN) {
 
-                    scheduleRetry(
-                            claimed,
-                            "Provider status is unknown"
-                    );
-
+                    scheduleRetry(claimed);
                     unresolved++;
                     continue;
                 }
@@ -100,24 +82,21 @@ public class PaymentReconciliationService {
                 finalized++;
 
             } catch (Exception exception) {
-
                 errors++;
 
                 log.error(
-                        "Payment reconciliation failed for payment {}",
+                        "Payment reconciliation failed for payment ID {}",
                         claimed.paymentId(),
                         exception
                 );
 
-                scheduleRetry(
-                        claimed,
-                        "Provider lookup or finalization failed"
-                );
+                scheduleRetry(claimed);
             }
         }
 
         log.info(
-                "Payment reconciliation completed. Processed: {}, finalized: {}, unresolved: {}, errors: {}",
+                "Payment reconciliation completed. Processed: {}, "
+                        + "Finalized: {}, Unresolved: {}, Errors: {}",
                 processed,
                 finalized,
                 unresolved,
@@ -125,10 +104,7 @@ public class PaymentReconciliationService {
         );
     }
 
-    private void scheduleRetry(
-            ClaimedPayment claimed,
-            String reason
-    ) {
+    private void scheduleRetry(ClaimedPayment claimed) {
         try {
             boolean scheduled = retryService.scheduleRetry(
                     claimed.paymentId(),
@@ -137,20 +113,20 @@ public class PaymentReconciliationService {
 
             if (scheduled) {
                 log.info(
-                        "Scheduled next reconciliation for payment {}. Reason: {}",
-                        claimed.paymentId(),
-                        reason
+                        "Scheduled reconciliation retry for payment ID {}",
+                        claimed.paymentId()
                 );
             } else {
                 log.warn(
-                        "Could not schedule retry for payment {} because its claim is no longer valid",
+                        "Could not schedule retry because claim is no longer "
+                                + "valid for payment ID {}",
                         claimed.paymentId()
                 );
             }
 
         } catch (Exception exception) {
             log.error(
-                    "Failed to schedule next reconciliation for payment {}",
+                    "Failed to schedule reconciliation retry for payment ID {}",
                     claimed.paymentId(),
                     exception
             );
