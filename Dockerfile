@@ -10,7 +10,8 @@ RUN chmod +x mvnw
 
 COPY src/ src/
 
-RUN ./mvnw -B -ntp -DskipTests package
+RUN ./mvnw -B -ntp -DskipTests package \
+    && cp target/*.jar /workspace/app.jar
 
 
 # Runtime stage
@@ -18,10 +19,13 @@ FROM eclipse-temurin:21-jre-jammy
 
 WORKDIR /app
 
-RUN useradd --system --uid 10001 --create-home appuser
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --create-home appuser
 
 COPY --from=build --chown=10001:10001 \
-    /workspace/target/commercescale-0.0.1-SNAPSHOT.jar \
+    /workspace/app.jar \
     /app/app.jar
 
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0"
