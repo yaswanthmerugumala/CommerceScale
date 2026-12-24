@@ -127,6 +127,8 @@ class PaymentServiceIntegrationTest {
         assertEquals(8, inventoryAfterCheckout.getAvailableQuantity());
         assertEquals(2, inventoryAfterCheckout.getReservedQuantity());
 
+        assertReservedInventoryMatchesReservations(inventory.getId());
+
         PaymentResponse paymentResponse = paymentService.processPayment(
                 orderResponse.orderId(),
                 user.getId(),
@@ -166,6 +168,8 @@ class PaymentServiceIntegrationTest {
                 reservations.get(0).getStatus()
         );
 
+        assertReservedInventoryMatchesReservations(inventory.getId());
+
         List<OutboxEvent> paymentEvents =
                 findPaymentEvents(paymentResponse.paymentId());
 
@@ -199,7 +203,7 @@ class PaymentServiceIntegrationTest {
 
         User user = createUser();
         Product product = createProduct();
-        createInventory(product, 10);
+        Inventory inventory = createInventory(product, 10);
 
         cartService.addItem(user.getId(), product.getId(), 1);
 
@@ -227,6 +231,8 @@ class PaymentServiceIntegrationTest {
         assertTrue(
                 paymentRepository.findByOrderId(orderResponse.orderId()).isPresent()
         );
+
+        assertReservedInventoryMatchesReservations(inventory.getId());
 
         List<OutboxEvent> paymentEvents =
                 findPaymentEvents(firstResponse.paymentId());
@@ -352,6 +358,8 @@ class PaymentServiceIntegrationTest {
                     reservations.get(0).getStatus()
             );
 
+            assertReservedInventoryMatchesReservations(inventory.getId());
+
         } finally {
             executor.shutdownNow();
         }
@@ -426,6 +434,8 @@ class PaymentServiceIntegrationTest {
                 reservations.get(0).getStatus()
         );
 
+        assertReservedInventoryMatchesReservations(inventory.getId());
+
         assertTrue(
                 outboxEventRepository.findAll().stream()
                         .noneMatch(event ->
@@ -468,6 +478,40 @@ class PaymentServiceIntegrationTest {
                         .orElseThrow();
 
         assertEquals(OrderStatus.PENDING_PAYMENT, persistedOrder.getStatus());
+    }
+
+    private void assertReservedInventoryMatchesReservations(
+            Long inventoryId
+    ) {
+        Integer reservedQuantity = jdbcTemplate.queryForObject(
+                """
+                SELECT reserved_quantity
+                FROM inventory
+                WHERE id = ?
+                """,
+                Integer.class,
+                inventoryId
+        );
+
+        Integer reservationTotal = jdbcTemplate.queryForObject(
+                """
+                SELECT COALESCE(SUM(quantity), 0)
+                FROM reservations
+                WHERE inventory_id = ?
+                  AND status IN ('ACTIVE', 'PAYMENT_PENDING')
+                """,
+                Integer.class,
+                inventoryId
+        );
+
+        assertNotNull(reservedQuantity);
+        assertNotNull(reservationTotal);
+
+        assertEquals(
+                reservationTotal,
+                reservedQuantity,
+                "Inventory reserved quantity must match stock-consuming reservations"
+        );
     }
 
     private List<OutboxEvent> findPaymentEvents(Long paymentId) {

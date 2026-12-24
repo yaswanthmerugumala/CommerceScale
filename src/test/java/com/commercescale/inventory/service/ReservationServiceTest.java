@@ -155,6 +155,10 @@ class ReservationServiceTest {
             assertEquals(5, savedInventory.getAvailableQuantity());
             assertEquals(0, savedInventory.getReservedQuantity());
 
+            assertReservedInventoryMatchesReservations(
+                    savedInventory.getId()
+            );
+
         } finally {
             start.countDown();
             executor.shutdownNow();
@@ -246,6 +250,10 @@ class ReservationServiceTest {
             // Fulfillment consumes reserved stock.
             assertEquals(3, savedInventory.getAvailableQuantity());
             assertEquals(0, savedInventory.getReservedQuantity());
+
+            assertReservedInventoryMatchesReservations(
+                    savedInventory.getId()
+            );
 
         } finally {
             start.countDown();
@@ -353,6 +361,10 @@ class ReservationServiceTest {
                     "Exactly 100 reservation records should exist"
             );
 
+            assertReservedInventoryMatchesReservations(
+                    savedInventory.getId()
+            );
+
         } finally {
             start.countDown();
             executor.shutdownNow();
@@ -392,6 +404,10 @@ class ReservationServiceTest {
         assertEquals(3, inventoryAfterReservation.getAvailableQuantity());
         assertEquals(2, inventoryAfterReservation.getReservedQuantity());
 
+        assertReservedInventoryMatchesReservations(
+                inventoryAfterReservation.getId()
+        );
+
         Instant expiredTime = Instant.now().minusSeconds(60);
 
         jdbcTemplate.update(
@@ -421,6 +437,10 @@ class ReservationServiceTest {
         assertEquals(5, inventoryAfterExpiration.getAvailableQuantity());
         assertEquals(0, inventoryAfterExpiration.getReservedQuantity());
 
+        assertReservedInventoryMatchesReservations(
+                inventoryAfterExpiration.getId()
+        );
+
         int secondExpirationCount =
                 reservationExpirationService.expireOverdueReservations();
 
@@ -432,6 +452,8 @@ class ReservationServiceTest {
 
         assertEquals(5, finalInventory.getAvailableQuantity());
         assertEquals(0, finalInventory.getReservedQuantity());
+
+        assertReservedInventoryMatchesReservations(finalInventory.getId());
     }
 
     @Test
@@ -482,6 +504,10 @@ class ReservationServiceTest {
         assertEquals(5, savedInventory.getAvailableQuantity());
         assertEquals(0, savedInventory.getReservedQuantity());
 
+        assertReservedInventoryMatchesReservations(
+                savedInventory.getId()
+        );
+
         assertEquals(
                 0,
                 reservationExpirationService.expireOverdueReservations(),
@@ -494,6 +520,8 @@ class ReservationServiceTest {
 
         assertEquals(5, finalInventory.getAvailableQuantity());
         assertEquals(0, finalInventory.getReservedQuantity());
+
+        assertReservedInventoryMatchesReservations(finalInventory.getId());
     }
 
     @Test
@@ -544,6 +572,10 @@ class ReservationServiceTest {
         assertEquals(5, savedInventory.getAvailableQuantity());
         assertEquals(0, savedInventory.getReservedQuantity());
 
+        assertReservedInventoryMatchesReservations(
+                savedInventory.getId()
+        );
+
         assertEquals(
                 0,
                 reservationExpirationService.expireOverdueReservations(),
@@ -556,5 +588,41 @@ class ReservationServiceTest {
 
         assertEquals(5, finalInventory.getAvailableQuantity());
         assertEquals(0, finalInventory.getReservedQuantity());
+
+        assertReservedInventoryMatchesReservations(finalInventory.getId());
+    }
+
+    private void assertReservedInventoryMatchesReservations(
+            Long inventoryId
+    ) {
+        Integer reservedQuantity = jdbcTemplate.queryForObject(
+                """
+                SELECT reserved_quantity
+                FROM inventory
+                WHERE id = ?
+                """,
+                Integer.class,
+                inventoryId
+        );
+
+        Integer reservationTotal = jdbcTemplate.queryForObject(
+                """
+                SELECT COALESCE(SUM(quantity), 0)
+                FROM reservations
+                WHERE inventory_id = ?
+                  AND status IN ('ACTIVE', 'PAYMENT_PENDING')
+                """,
+                Integer.class,
+                inventoryId
+        );
+
+        assertNotNull(reservedQuantity);
+        assertNotNull(reservationTotal);
+
+        assertEquals(
+                reservationTotal,
+                reservedQuantity,
+                "Inventory reserved quantity must match stock-consuming reservations"
+        );
     }
 }
