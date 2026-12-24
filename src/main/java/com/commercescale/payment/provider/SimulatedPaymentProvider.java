@@ -3,11 +3,10 @@ package com.commercescale.payment.provider;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 
 import static com.commercescale.payment.provider.PaymentProvider.PaymentResult;
 import static com.commercescale.payment.provider.PaymentProvider.PaymentResult.Outcome;
@@ -15,42 +14,56 @@ import static com.commercescale.payment.provider.PaymentProvider.PaymentResult.O
 @Component
 public class SimulatedPaymentProvider implements PaymentProvider {
 
-    private final boolean simulateFailure;
+    private static final String UNKNOWN_REASON =
+            "Payment not found in simulated provider";
 
-    private final ConcurrentMap<String, PaymentResult> payments =
-            new ConcurrentHashMap<>();
+    private final boolean simulateFailure;
+    private final SimulatedProviderTransactionRepository repository;
 
     public SimulatedPaymentProvider(
             @Value("${app.payment.simulate-failure:false}")
-            boolean simulateFailure
+            boolean simulateFailure,
+            SimulatedProviderTransactionRepository repository
     ) {
         this.simulateFailure = simulateFailure;
+        this.repository = repository;
     }
 
     @Override
+    @Transactional
     public PaymentResult processPayment(String idempotencyKey) {
 
-        validateIdempotencyKey(idempotencyKey);
+        String key = validateIdempotencyKey(idempotencyKey);
 
-        return payments.computeIfAbsent(
-                idempotencyKey,
-                this::createPaymentResult
+        PaymentResult proposedResult = createPaymentResult(key);
+
+        repository.insertIfAbsent(
+                key,
+                proposedResult.outcome().name(),
+                proposedResult.providerReference(),
+                proposedResult.failureReason()
         );
+
+        return repository.findByIdempotencyKey(key)
+                .map(this::toPaymentResult)
+                .orElseThrow(() -> new IllegalStateException(
+                        "Provider transaction was not persisted"
+                ));
     }
 
     @Override
+    @Transactional(readOnly = true)
     public PaymentResult lookupPayment(String idempotencyKey) {
 
-        validateIdempotencyKey(idempotencyKey);
+        String key = validateIdempotencyKey(idempotencyKey);
 
-        return payments.getOrDefault(
-                idempotencyKey,
-                new PaymentResult(
+        return repository.findByIdempotencyKey(key)
+                .map(this::toPaymentResult)
+                .orElseGet(() -> new PaymentResult(
                         Outcome.UNKNOWN,
                         null,
-                        "Payment not found in simulated provider"
-                )
-        );
+                        UNKNOWN_REASON
+                ));
     }
 
     private PaymentResult createPaymentResult(String idempotencyKey) {
@@ -75,12 +88,32 @@ public class SimulatedPaymentProvider implements PaymentProvider {
         );
     }
 
-    private void validateIdempotencyKey(String idempotencyKey) {
+    private PaymentResult toPaymentResult(
+            SimulatedProviderTransaction transaction
+    ) {
+        return new PaymentResult(
+                transaction.getOutcome(),
+                transaction.getProviderReference(),
+                transaction.getFailureReason()
+        );
+    }
+
+    private String validateIdempotencyKey(String idempotencyKey) {
 
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new IllegalArgumentException(
                     "Provider idempotency key is required"
             );
         }
+
+        String normalizedKey = idempotencyKey.trim();
+
+        if (normalizedKey.length() > 100) {
+            throw new IllegalArgumentException(
+                    "Provider idempotency key cannot exceed 100 characters"
+            );
+        }
+
+        return normalizedKey;
     }
 }
