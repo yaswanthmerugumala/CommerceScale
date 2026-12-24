@@ -1,11 +1,8 @@
 
 package com.commercescale.payment.service;
 
-import com.commercescale.payment.entity.PaymentStatus;
 import com.commercescale.payment.provider.PaymentProvider;
 import com.commercescale.payment.provider.PaymentProvider.PaymentResult;
-import com.commercescale.payment.repository.PaymentReconciliationCandidate;
-import com.commercescale.payment.repository.PaymentRepository;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,10 +11,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import org.springframework.data.domain.PageRequest;
-
-import java.time.Instant;
-import java.util.List;
+import java.util.Optional;
 
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -25,11 +19,8 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class PaymentReconciliationServiceTest {
 
-    private static final int BATCH_SIZE = 50;
-    private static final long RETRY_DELAY_MS = 120000L;
-
     @Mock
-    private PaymentRepository paymentRepository;
+    private PaymentReconciliationClaimService claimService;
 
     @Mock
     private PaymentProvider paymentProvider;
@@ -45,46 +36,45 @@ class PaymentReconciliationServiceTest {
     @BeforeEach
     void setUp() {
         reconciliationService = new PaymentReconciliationService(
-                paymentRepository,
+                claimService,
                 paymentProvider,
                 finalizationService,
                 retryService,
                 120000L,
-                RETRY_DELAY_MS,
-                BATCH_SIZE
+                120000L
+        );
+
+        when(claimService.getBatchSize()).thenReturn(10);
+    }
+
+    private ClaimedPayment claimedPayment(
+            Long id,
+            String idempotencyKey,
+            String claimToken
+    ) {
+        return new ClaimedPayment(
+                id,
+                idempotencyKey,
+                claimToken
         );
     }
 
-    private PaymentReconciliationCandidate candidate(
-            Long id,
-            String idempotencyKey
-    ) {
-        PaymentReconciliationCandidate candidate =
-                mock(PaymentReconciliationCandidate.class);
-
-        when(candidate.getId()).thenReturn(id);
-        when(candidate.getIdempotencyKey()).thenReturn(idempotencyKey);
-
-        return candidate;
-    }
-
-    private void givenCandidates(
-            PaymentReconciliationCandidate... candidates
-    ) {
-        when(paymentRepository
-                .findByStatusAndNextReconciliationAtBeforeOrderByNextReconciliationAtAsc(
-                        eq(PaymentStatus.PENDING),
-                        any(Instant.class),
-                        eq(PageRequest.of(0, BATCH_SIZE))
-                ))
-                .thenReturn(List.of(candidates));
+    private void returnOneClaim(ClaimedPayment claimed) {
+        when(claimService.claimNextDuePayment())
+                .thenReturn(
+                        Optional.of(claimed),
+                        Optional.empty()
+                );
     }
 
     @Test
     void shouldFinalizeApprovedPayment() {
 
-        PaymentReconciliationCandidate candidate =
-                candidate(100L, "payment-key-100");
+        ClaimedPayment claimed = claimedPayment(
+                100L,
+                "payment-key-100",
+                "claim-token-100"
+        );
 
         PaymentResult approved = new PaymentResult(
                 PaymentResult.Outcome.APPROVED,
@@ -92,16 +82,22 @@ class PaymentReconciliationServiceTest {
                 null
         );
 
-        givenCandidates(candidate);
+        returnOneClaim(claimed);
 
         when(paymentProvider.lookupPayment("payment-key-100"))
                 .thenReturn(approved);
 
         reconciliationService.reconcileStalePayments();
 
+        verify(claimService, times(2)).claimNextDuePayment();
+
         verify(paymentProvider).lookupPayment("payment-key-100");
 
-        verify(finalizationService).finalizePayment(100L, approved);
+        verify(finalizationService).finalizePayment(
+                100L,
+                "claim-token-100",
+                approved
+        );
 
         verifyNoInteractions(retryService);
 
@@ -111,8 +107,11 @@ class PaymentReconciliationServiceTest {
     @Test
     void shouldFinalizeDeclinedPayment() {
 
-        PaymentReconciliationCandidate candidate =
-                candidate(101L, "payment-key-101");
+        ClaimedPayment claimed = claimedPayment(
+                101L,
+                "payment-key-101",
+                "claim-token-101"
+        );
 
         PaymentResult declined = new PaymentResult(
                 PaymentResult.Outcome.DECLINED,
@@ -120,14 +119,20 @@ class PaymentReconciliationServiceTest {
                 "Insufficient funds"
         );
 
-        givenCandidates(candidate);
+        returnOneClaim(claimed);
 
         when(paymentProvider.lookupPayment("payment-key-101"))
                 .thenReturn(declined);
 
         reconciliationService.reconcileStalePayments();
 
-        verify(finalizationService).finalizePayment(101L, declined);
+        verify(claimService, times(2)).claimNextDuePayment();
+
+        verify(finalizationService).finalizePayment(
+                101L,
+                "claim-token-101",
+                declined
+        );
 
         verifyNoInteractions(retryService);
 
@@ -137,8 +142,11 @@ class PaymentReconciliationServiceTest {
     @Test
     void shouldScheduleRetryWhenProviderReturnsUnknown() {
 
-        PaymentReconciliationCandidate candidate =
-                candidate(102L, "payment-key-102");
+        ClaimedPayment claimed = claimedPayment(
+                102L,
+                "payment-key-102",
+                "claim-token-102"
+        );
 
         PaymentResult unknown = new PaymentResult(
                 PaymentResult.Outcome.UNKNOWN,
@@ -146,24 +154,22 @@ class PaymentReconciliationServiceTest {
                 null
         );
 
-        givenCandidates(candidate);
+        returnOneClaim(claimed);
 
         when(paymentProvider.lookupPayment("payment-key-102"))
                 .thenReturn(unknown);
 
         reconciliationService.reconcileStalePayments();
 
+        verify(claimService, times(2)).claimNextDuePayment();
+
         verify(paymentProvider).lookupPayment("payment-key-102");
 
         verifyNoInteractions(finalizationService);
 
         verify(retryService).scheduleRetry(
-                eq(102L),
-                argThat(nextAttempt ->
-                        !nextAttempt.isBefore(
-                                Instant.now().plusMillis(RETRY_DELAY_MS - 2000)
-                        )
-                )
+                102L,
+                "claim-token-102"
         );
 
         verify(paymentProvider, never()).processPayment(anyString());
@@ -172,19 +178,24 @@ class PaymentReconciliationServiceTest {
     @Test
     void shouldScheduleRetryWhenProviderLookupFails() {
 
-        PaymentReconciliationCandidate candidate =
-                candidate(103L, "payment-key-103");
+        ClaimedPayment claimed = claimedPayment(
+                103L,
+                "payment-key-103",
+                "claim-token-103"
+        );
 
-        givenCandidates(candidate);
+        returnOneClaim(claimed);
 
         when(paymentProvider.lookupPayment("payment-key-103"))
                 .thenThrow(new RuntimeException("Provider unavailable"));
 
         reconciliationService.reconcileStalePayments();
 
+        verify(claimService, times(2)).claimNextDuePayment();
+
         verify(retryService).scheduleRetry(
-                eq(103L),
-                any(Instant.class)
+                103L,
+                "claim-token-103"
         );
 
         verifyNoInteractions(finalizationService);
@@ -195,11 +206,17 @@ class PaymentReconciliationServiceTest {
     @Test
     void shouldContinueProcessingWhenOneProviderLookupFails() {
 
-        PaymentReconciliationCandidate first =
-                candidate(104L, "payment-key-104");
+        ClaimedPayment first = claimedPayment(
+                104L,
+                "payment-key-104",
+                "claim-token-104"
+        );
 
-        PaymentReconciliationCandidate second =
-                candidate(105L, "payment-key-105");
+        ClaimedPayment second = claimedPayment(
+                105L,
+                "payment-key-105",
+                "claim-token-105"
+        );
 
         PaymentResult approved = new PaymentResult(
                 PaymentResult.Outcome.APPROVED,
@@ -207,7 +224,12 @@ class PaymentReconciliationServiceTest {
                 null
         );
 
-        givenCandidates(first, second);
+        when(claimService.claimNextDuePayment())
+                .thenReturn(
+                        Optional.of(first),
+                        Optional.of(second),
+                        Optional.empty()
+                );
 
         when(paymentProvider.lookupPayment("payment-key-104"))
                 .thenThrow(new RuntimeException("Provider unavailable"));
@@ -221,11 +243,17 @@ class PaymentReconciliationServiceTest {
         verify(paymentProvider).lookupPayment("payment-key-105");
 
         verify(retryService).scheduleRetry(
-                eq(104L),
-                any(Instant.class)
+                104L,
+                "claim-token-104"
         );
 
-        verify(finalizationService).finalizePayment(105L, approved);
+        verify(finalizationService).finalizePayment(
+                105L,
+                "claim-token-105",
+                approved
+        );
+
+        verify(claimService, times(3)).claimNextDuePayment();
 
         verify(paymentProvider, never()).processPayment(anyString());
     }
@@ -233,8 +261,11 @@ class PaymentReconciliationServiceTest {
     @Test
     void shouldScheduleRetryWhenFinalizationFails() {
 
-        PaymentReconciliationCandidate candidate =
-                candidate(106L, "payment-key-106");
+        ClaimedPayment claimed = claimedPayment(
+                106L,
+                "payment-key-106",
+                "claim-token-106"
+        );
 
         PaymentResult approved = new PaymentResult(
                 PaymentResult.Outcome.APPROVED,
@@ -242,40 +273,77 @@ class PaymentReconciliationServiceTest {
                 null
         );
 
-        givenCandidates(candidate);
+        returnOneClaim(claimed);
 
         when(paymentProvider.lookupPayment("payment-key-106"))
                 .thenReturn(approved);
 
         doThrow(new RuntimeException("Database unavailable"))
                 .when(finalizationService)
-                .finalizePayment(106L, approved);
+                .finalizePayment(
+                        106L,
+                        "claim-token-106",
+                        approved
+                );
 
         reconciliationService.reconcileStalePayments();
 
+        verify(claimService, times(2)).claimNextDuePayment();
+
         verify(retryService).scheduleRetry(
-                eq(106L),
-                any(Instant.class)
+                106L,
+                "claim-token-106"
         );
 
         verify(paymentProvider, never()).processPayment(anyString());
     }
 
     @Test
-    void shouldDoNothingWhenNoPaymentsAreDue() {
+    void shouldDoNothingWhenNoPaymentsAreClaimed() {
 
-        when(paymentRepository
-                .findByStatusAndNextReconciliationAtBeforeOrderByNextReconciliationAtAsc(
-                        eq(PaymentStatus.PENDING),
-                        any(Instant.class),
-                        eq(PageRequest.of(0, BATCH_SIZE))
-                ))
-                .thenReturn(List.of());
+        when(claimService.claimNextDuePayment())
+                .thenReturn(Optional.empty());
 
         reconciliationService.reconcileStalePayments();
+
+        verify(claimService).claimNextDuePayment();
 
         verifyNoInteractions(paymentProvider);
         verifyNoInteractions(finalizationService);
         verifyNoInteractions(retryService);
+    }
+
+    @Test
+    void shouldStopAfterConfiguredBatchSize() {
+
+        ClaimedPayment claimed = claimedPayment(
+                107L,
+                "payment-key-107",
+                "claim-token-107"
+        );
+
+        when(claimService.getBatchSize()).thenReturn(2);
+
+        when(claimService.claimNextDuePayment())
+                .thenReturn(
+                        Optional.of(claimed),
+                        Optional.of(claimed)
+                );
+
+        PaymentResult unknown = new PaymentResult(
+                PaymentResult.Outcome.UNKNOWN,
+                null,
+                null
+        );
+
+        when(paymentProvider.lookupPayment("payment-key-107"))
+                .thenReturn(unknown);
+
+        reconciliationService.reconcileStalePayments();
+
+        verify(claimService, times(2)).claimNextDuePayment();
+
+        verify(paymentProvider, times(2))
+                .lookupPayment("payment-key-107");
     }
 }

@@ -109,18 +109,24 @@ public class Payment {
     )
     private Instant nextReconciliationAt;
 
+    @Column(
+            name = "reconciliation_claim_token",
+            length = 36
+    )
+    private String reconciliationClaimToken;
+
+    @Column(
+            name = "reconciliation_lease_until"
+    )
+    private Instant reconciliationLeaseUntil;
+
     protected Payment() {
     }
 
-    public Payment(
-            Order order,
-            String idempotencyKey
-    ) {
+    public Payment(Order order, String idempotencyKey) {
 
         if (order == null) {
-            throw new IllegalArgumentException(
-                    "Order is required"
-            );
+            throw new IllegalArgumentException("Order is required");
         }
 
         if (order.getId() == null) {
@@ -142,7 +148,6 @@ public class Payment {
         if (normalizedKey == null
                 || normalizedKey.isBlank()
                 || normalizedKey.length() > 100) {
-
             throw new IllegalArgumentException(
                     "A valid idempotency key is required"
             );
@@ -152,7 +157,6 @@ public class Payment {
 
         if (orderAmount == null
                 || orderAmount.compareTo(BigDecimal.ZERO) <= 0) {
-
             throw new IllegalArgumentException(
                     "Payment amount must be positive"
             );
@@ -171,7 +175,6 @@ public class Payment {
         if (providerReference == null
                 || providerReference.isBlank()
                 || providerReference.trim().length() > 100) {
-
             throw new IllegalArgumentException(
                     "Valid provider reference is required"
             );
@@ -180,15 +183,15 @@ public class Payment {
         this.providerReference = providerReference.trim();
         this.failureReason = null;
         this.status = PaymentStatus.SUCCESS;
+
+        releaseReconciliationClaim();
     }
 
     public void markFailed(String failureReason) {
 
         ensurePending();
 
-        if (failureReason == null
-                || failureReason.isBlank()) {
-
+        if (failureReason == null || failureReason.isBlank()) {
             throw new IllegalArgumentException(
                     "Failure reason is required"
             );
@@ -197,27 +200,63 @@ public class Payment {
         String normalizedReason = failureReason.trim();
 
         if (normalizedReason.length() > 500) {
-            normalizedReason =
-                    normalizedReason.substring(0, 500);
+            normalizedReason = normalizedReason.substring(0, 500);
         }
 
         this.failureReason = normalizedReason;
         this.status = PaymentStatus.FAILED;
+
+        releaseReconciliationClaim();
     }
 
     public void scheduleNextReconciliation(Instant nextAttemptAt) {
 
         ensurePending();
 
-        if (nextAttemptAt == null
-                || !nextAttemptAt.isAfter(Instant.now())) {
-
+        if (nextAttemptAt == null) {
             throw new IllegalArgumentException(
-                    "Next reconciliation time must be in the future"
+                    "Next reconciliation time is required"
             );
         }
 
         this.nextReconciliationAt = nextAttemptAt;
+    }
+
+    public void claimForReconciliation(
+            String claimToken,
+            Instant leaseUntil
+    ) {
+
+        ensurePending();
+
+        if (claimToken == null
+                || claimToken.isBlank()
+                || claimToken.length() > 36) {
+            throw new IllegalArgumentException(
+                    "Valid reconciliation claim token is required"
+            );
+        }
+
+        if (leaseUntil == null) {
+            throw new IllegalArgumentException(
+                    "Reconciliation lease expiry is required"
+            );
+        }
+
+        this.reconciliationClaimToken = claimToken;
+        this.reconciliationLeaseUntil = leaseUntil;
+    }
+
+    public boolean ownsReconciliationClaim(String claimToken) {
+
+        return claimToken != null
+                && claimToken.equals(reconciliationClaimToken);
+    }
+
+    public void releaseReconciliationClaim() {
+
+        this.reconciliationClaimToken = null;
+        this.reconciliationLeaseUntil = null;
     }
 
     private void ensurePending() {
@@ -286,5 +325,13 @@ public class Payment {
 
     public Instant getNextReconciliationAt() {
         return nextReconciliationAt;
+    }
+
+    public String getReconciliationClaimToken() {
+        return reconciliationClaimToken;
+    }
+
+    public Instant getReconciliationLeaseUntil() {
+        return reconciliationLeaseUntil;
     }
 }

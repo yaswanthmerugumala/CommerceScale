@@ -23,22 +23,28 @@ import com.commercescale.payment.provider.PaymentProvider;
 import com.commercescale.payment.provider.SimulatedProviderTransaction;
 import com.commercescale.payment.provider.SimulatedProviderTransactionRepository;
 import com.commercescale.payment.repository.PaymentRepository;
-import com.commercescale.payment.service.PaymentReconciliationService;
-import com.commercescale.payment.service.PaymentService;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -62,7 +68,8 @@ class PaymentRecoveryAfterRestartIntegrationTest {
                     .withPassword("test_password");
 
     @Test
-    void approvedPaymentShouldRecoverAfterApplicationRestart() {
+    void approvedPaymentShouldRecoverAfterApplicationRestart()
+            throws Exception {
 
         Long paymentId;
         Long orderId;
@@ -206,6 +213,266 @@ class PaymentRecoveryAfterRestartIntegrationTest {
                 WHERE id = ?
                 """, paymentId);
 
+            // ---------------------------------------------------------
+            // CONCURRENT CLAIM AND FENCING TESTS
+            // ---------------------------------------------------------
+
+            try (ConfigurableApplicationContext secondInstance =
+                         startApplication()) {
+
+                PaymentReconciliationClaimService firstClaimService =
+                        firstContext.getBean(
+                                PaymentReconciliationClaimService.class
+                        );
+
+                PaymentReconciliationClaimService secondClaimService =
+                        secondInstance.getBean(
+                                PaymentReconciliationClaimService.class
+                        );
+
+                ExecutorService executor =
+                        Executors.newFixedThreadPool(2);
+
+                CountDownLatch startGate = new CountDownLatch(1);
+
+                try {
+                    Future<List<ClaimedPayment>> firstResult =
+                            executor.submit(() -> {
+                                awaitStartGate(startGate);
+                                return firstClaimService.claimDuePayments();
+                            });
+
+                    Future<List<ClaimedPayment>> secondResult =
+                            executor.submit(() -> {
+                                awaitStartGate(startGate);
+                                return secondClaimService.claimDuePayments();
+                            });
+
+                    startGate.countDown();
+
+                    List<ClaimedPayment> firstClaims =
+                            firstResult.get(30, TimeUnit.SECONDS);
+
+                    List<ClaimedPayment> secondClaims =
+                            secondResult.get(30, TimeUnit.SECONDS);
+
+                    long firstInstanceClaims =
+                            firstClaims.stream()
+                                    .filter(c -> c.paymentId().equals(paymentId))
+                                    .count();
+
+                    long secondInstanceClaims =
+                            secondClaims.stream()
+                                    .filter(c -> c.paymentId().equals(paymentId))
+                                    .count();
+
+                    assertEquals(
+                            1L,
+                            firstInstanceClaims + secondInstanceClaims,
+                            "Exactly one application instance must claim this payment"
+                    );
+
+                    // -------------------------------------------------
+                    // EXPIRED LEASE RECOVERY
+                    // -------------------------------------------------
+
+                    List<ClaimedPayment> allClaims = new ArrayList<>();
+                    allClaims.addAll(firstClaims);
+                    allClaims.addAll(secondClaims);
+
+                    ClaimedPayment originalClaim = allClaims.stream()
+                            .filter(c -> c.paymentId().equals(paymentId))
+                            .findFirst()
+                            .orElseThrow();
+
+                    // Simulate a crashed worker by expiring its lease.
+                    jdbc.update("""
+                        UPDATE payments
+                        SET reconciliation_lease_until =
+                            CURRENT_TIMESTAMP - INTERVAL '1 second'
+                        WHERE id = ?
+                        """, paymentId);
+
+                    // Another instance should now reclaim the payment.
+                    List<ClaimedPayment> reclaimedPayments =
+                            secondClaimService.claimDuePayments();
+
+                    ClaimedPayment reclaimedClaim =
+                            reclaimedPayments.stream()
+                                    .filter(c -> c.paymentId().equals(paymentId))
+                                    .findFirst()
+                                    .orElseThrow(
+                                            () -> new AssertionError(
+                                                    "Another instance should reclaim an expired lease"
+                                            )
+                                    );
+
+                    assertNotEquals(
+                            originalClaim.claimToken(),
+                            reclaimedClaim.claimToken(),
+                            "Reclaimed payment must receive a new claim token"
+                    );
+
+                    // -------------------------------------------------
+                    // FENCING: OLD TOKEN MUST NOT FINALIZE
+                    // -------------------------------------------------
+
+                    PaymentFinalizationService finalizationService =
+                            firstContext.getBean(
+                                    PaymentFinalizationService.class
+                            );
+
+                    PaymentProvider.PaymentResult staleApprovedResult =
+                            new PaymentProvider.PaymentResult(
+                                    PaymentProvider.PaymentResult.Outcome.APPROVED,
+                                    "STALE-TEST-REFERENCE",
+                                    null
+                            );
+
+                    assertThrows(
+                            IllegalStateException.class,
+                            () -> finalizationService.finalizePayment(
+                                    paymentId,
+                                    originalClaim.claimToken(),
+                                    staleApprovedResult
+                            ),
+                            "Old claim token must not finalize a reclaimed payment"
+                    );
+
+                    // -------------------------------------------------
+                    // FENCING: OLD TOKEN MUST NOT SCHEDULE RETRY
+                    // -------------------------------------------------
+
+                    PaymentReconciliationRetryService retryService =
+                            firstContext.getBean(
+                                    PaymentReconciliationRetryService.class
+                            );
+
+                    boolean retryScheduled = retryService.scheduleRetry(
+                            paymentId,
+                            originalClaim.claimToken()
+                    );
+
+                    assertFalse(
+                            retryScheduled,
+                            "Old claim token must not schedule another retry"
+                    );
+
+                    // -------------------------------------------------
+                    // NEW CLAIM MUST REMAIN UNCHANGED
+                    // -------------------------------------------------
+
+                    String persistedClaimToken = jdbc.queryForObject(
+                            """
+                            SELECT reconciliation_claim_token
+                            FROM payments
+                            WHERE id = ?
+                            """,
+                            String.class,
+                            paymentId
+                    );
+
+                    assertEquals(
+                            reclaimedClaim.claimToken(),
+                            persistedClaimToken,
+                            "Old worker must not overwrite the new claim"
+                    );
+
+                    assertEquals(
+                            PaymentStatus.PENDING,
+                            payments.findById(paymentId)
+                                    .orElseThrow()
+                                    .getStatus()
+                    );
+
+                    // -------------------------------------------------
+                    // DETERMINISTIC POSTGRESQL SKIP LOCKED TEST
+                    // -------------------------------------------------
+
+                    // Clear the reclaimed claim so the payment is eligible.
+                    jdbc.update("""
+                        UPDATE payments
+                        SET reconciliation_claim_token = NULL,
+                            reconciliation_lease_until = NULL
+                        WHERE id = ?
+                        """, paymentId);
+
+                    PlatformTransactionManager transactionManager =
+                            firstContext.getBean(
+                                    PlatformTransactionManager.class
+                            );
+
+                    TransactionTemplate transactionTemplate =
+                            new TransactionTemplate(transactionManager);
+
+                    // First instance holds the payment row lock.
+                    // Second instance attempts to claim from a separate
+                    // thread and transaction. It must skip the locked row.
+                    List<ClaimedPayment> claimsWhileLocked =
+                            transactionTemplate.execute(status -> {
+
+                                jdbc.queryForObject(
+                                        """
+                                        SELECT id
+                                        FROM payments
+                                        WHERE id = ?
+                                        FOR UPDATE
+                                        """,
+                                        Long.class,
+                                        paymentId
+                                );
+
+                                Future<List<ClaimedPayment>> secondInstanceResult =
+                                        executor.submit(
+                                                secondClaimService::claimDuePayments
+                                        );
+
+                                try {
+                                    return secondInstanceResult.get(
+                                            30,
+                                            TimeUnit.SECONDS
+                                    );
+                                } catch (Exception e) {
+                                    throw new IllegalStateException(
+                                            "Second instance failed while testing SKIP LOCKED",
+                                            e
+                                    );
+                                }
+                            });
+
+                    assertNotNull(claimsWhileLocked);
+
+                    assertTrue(
+                            claimsWhileLocked.stream()
+                                    .noneMatch(c -> c.paymentId().equals(paymentId)),
+                            "Second instance must skip a payment locked by the first instance"
+                    );
+
+                    // First transaction has committed and released the lock.
+                    // Second instance should now be able to claim the payment.
+                    List<ClaimedPayment> claimsAfterLockReleased =
+                            secondClaimService.claimDuePayments();
+
+                    assertTrue(
+                            claimsAfterLockReleased.stream()
+                                    .anyMatch(c -> c.paymentId().equals(paymentId)),
+                            "Payment should become claimable after the row lock is released"
+                    );
+
+                } finally {
+                    executor.shutdownNow();
+                }
+
+                // Remove the test claim so restart recovery can proceed.
+                jdbc.update("""
+                    UPDATE payments
+                    SET reconciliation_claim_token = NULL,
+                        reconciliation_lease_until = NULL
+                    WHERE id = ?
+                    """, paymentId);
+            }
+
+            // Confirm the provider transaction still exists.
             assertEquals(
                     1,
                     jdbc.queryForObject(
@@ -348,6 +615,18 @@ class PaymentRecoveryAfterRestartIntegrationTest {
                             Integer.class,
                             paymentId
                     )
+            );
+        }
+    }
+
+    private void awaitStartGate(CountDownLatch startGate) {
+        try {
+            startGate.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(
+                    "Interrupted while waiting to start concurrent claim",
+                    e
             );
         }
     }

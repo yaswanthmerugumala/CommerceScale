@@ -46,20 +46,57 @@ public class PaymentFinalizationService {
         this.objectMapper = objectMapper;
     }
 
+    /**
+     * Existing entry point for normal payment processing.
+     * This method does not require a reconciliation claim.
+     */
     @Transactional
     public PaymentResponse finalizePayment(
             Long paymentId,
             PaymentResult providerResult
     ) {
+        return finalizePaymentInternal(
+                paymentId,
+                null,
+                providerResult
+        );
+    }
 
+    /**
+     * Entry point for reconciliation workers.
+     * The worker must still own an unexpired claim.
+     */
+    @Transactional
+    public PaymentResponse finalizePayment(
+            Long paymentId,
+            String claimToken,
+            PaymentResult providerResult
+    ) {
+        if (claimToken == null || claimToken.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Reconciliation claim token is required"
+            );
+        }
+
+        return finalizePaymentInternal(
+                paymentId,
+                claimToken,
+                providerResult
+        );
+    }
+
+    private PaymentResponse finalizePaymentInternal(
+            Long paymentId,
+            String claimToken,
+            PaymentResult providerResult
+    ) {
         if (paymentId == null || paymentId <= 0) {
             throw new IllegalArgumentException(
                     "Valid payment ID is required"
             );
         }
 
-        if (providerResult == null
-                || providerResult.outcome() == null) {
+        if (providerResult == null || providerResult.outcome() == null) {
             throw new IllegalArgumentException(
                     "Valid provider result is required"
             );
@@ -85,6 +122,16 @@ public class PaymentFinalizationService {
                         new EntityNotFoundException("Payment not found")
                 );
 
+        // Another request may already have finalized this payment.
+        if (payment.getStatus() != PaymentStatus.PENDING) {
+            return toResponse(payment);
+        }
+
+        // Validate claim ownership using PostgreSQL's clock.
+        if (claimToken != null) {
+            assertValidClaim(payment, claimToken);
+        }
+
         Long orderId = payment.getOrder().getId();
         Long userId = payment.getOrder().getUser().getId();
 
@@ -94,9 +141,9 @@ public class PaymentFinalizationService {
                         new EntityNotFoundException("Order not found")
                 );
 
-        // Another request may already have finalized this payment.
-        if (payment.getStatus() != PaymentStatus.PENDING) {
-            return toResponse(payment);
+        // Revalidate after waiting for the order lock.
+        if (claimToken != null) {
+            assertValidClaim(payment, claimToken);
         }
 
         List<Long> reservationIds = order.getItems()
@@ -133,13 +180,29 @@ public class PaymentFinalizationService {
         return toResponse(payment);
     }
 
+    private void assertValidClaim(
+            Payment payment,
+            String claimToken
+    ) {
+        boolean valid = payment.ownsReconciliationClaim(claimToken)
+                && paymentRepository.hasValidReconciliationClaim(
+                payment.getId(),
+                claimToken
+        );
+
+        if (!valid) {
+            throw new IllegalStateException(
+                    "Reconciliation claim is no longer valid"
+            );
+        }
+    }
+
     private void finalizeDeclinedPayment(
             Payment payment,
             Order order,
             List<Long> reservationIds,
             String providerFailureReason
     ) {
-
         reservationService.releasePaymentReservations(reservationIds);
 
         order.cancel();
@@ -163,7 +226,6 @@ public class PaymentFinalizationService {
             List<Long> reservationIds,
             String providerReference
     ) {
-
         boolean reservationsFulfilled =
                 reservationService.fulfillPaymentReservations(
                         reservationIds
@@ -188,7 +250,6 @@ public class PaymentFinalizationService {
             Payment payment,
             String eventType
     ) {
-
         ObjectNode payload = objectMapper.createObjectNode();
 
         payload.put("paymentId", payment.getId());
