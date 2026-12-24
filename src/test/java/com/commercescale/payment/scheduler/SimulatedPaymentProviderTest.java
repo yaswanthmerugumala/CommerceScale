@@ -1,4 +1,3 @@
-
 package com.commercescale.payment.provider;
 
 import org.junit.jupiter.api.Test;
@@ -7,6 +6,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -53,6 +54,9 @@ class SimulatedPaymentProviderTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Test
     void lookupBeforePaymentShouldReturnUnknownWithoutCreatingRecord() {
@@ -169,6 +173,93 @@ class SimulatedPaymentProviderTest {
                 assertEquals(expected, future.get());
             }
 
+            Integer count = jdbcTemplate.queryForObject(
+                    """
+                    SELECT COUNT(*)
+                    FROM simulated_provider_transactions
+                    WHERE idempotency_key = ?
+                    """,
+                    Integer.class,
+                    key
+            );
+
+            assertEquals(1, count);
+
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentRequestsWithDifferentProposedOutcomesShouldReturnPersistedWinner()
+            throws Exception {
+
+        String key = uniqueKey();
+
+        SimulatedPaymentProvider decliningProvider =
+                new SimulatedPaymentProvider(true, repository);
+
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(transactionManager);
+
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        try {
+            Future<PaymentProvider.PaymentResult> approvedFuture =
+                    executor.submit(() -> {
+                        ready.countDown();
+                        start.await();
+
+                        return provider.processPayment(key);
+                    });
+
+            Future<PaymentProvider.PaymentResult> declinedFuture =
+                    executor.submit(() -> {
+                        ready.countDown();
+                        start.await();
+
+                        return transactionTemplate.execute(status ->
+                                decliningProvider.processPayment(key)
+                        );
+                    });
+
+            ready.await();
+            start.countDown();
+
+            PaymentProvider.PaymentResult approvedCallerResult =
+                    approvedFuture.get();
+
+            PaymentProvider.PaymentResult declinedCallerResult =
+                    declinedFuture.get();
+
+            // Both callers must receive the same persisted result.
+            assertEquals(
+                    approvedCallerResult,
+                    declinedCallerResult
+            );
+
+            // The persisted result must be one of the two proposed outcomes.
+            assertTrue(
+                    approvedCallerResult.outcome()
+                            == PaymentProvider.PaymentResult.Outcome.APPROVED
+                            || approvedCallerResult.outcome()
+                            == PaymentProvider.PaymentResult.Outcome.DECLINED
+            );
+
+            // A subsequent lookup must return the same winning result.
+            PaymentProvider.PaymentResult persistedResult =
+                    provider.lookupPayment(key);
+
+            assertEquals(
+                    approvedCallerResult,
+                    persistedResult
+            );
+
+            // Exactly one provider transaction must exist.
             Integer count = jdbcTemplate.queryForObject(
                     """
                     SELECT COUNT(*)
