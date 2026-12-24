@@ -11,8 +11,10 @@ import com.commercescale.inventory.service.InventoryAlreadyExistsException;
 import com.commercescale.inventory.service.InventoryProductNotFoundException;
 import com.commercescale.inventory.service.InvalidReservationStateException;
 import jakarta.persistence.EntityNotFoundException;
+import org.hibernate.exception.ConstraintViolationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -28,6 +30,9 @@ public class GlobalExceptionHandler {
 
     private static final Logger LOGGER =
             LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    private static final String INVENTORY_PRODUCT_UNIQUE_CONSTRAINT =
+            "inventory_product_id_key";
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ApiError> handleIllegalArgument(
@@ -87,6 +92,55 @@ public class GlobalExceptionHandler {
                 exception.getMessage(),
                 null
         );
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiError> handleDataIntegrityViolation(
+            DataIntegrityViolationException exception
+    ) {
+        if (hasConstraintViolation(
+                exception,
+                INVENTORY_PRODUCT_UNIQUE_CONSTRAINT
+        )) {
+            return buildResponse(
+                    HttpStatus.CONFLICT,
+                    "Conflict",
+                    "Inventory already exists for this product",
+                    null
+            );
+        }
+
+        LOGGER.error(
+                "Unexpected database integrity violation",
+                exception
+        );
+
+        return buildResponse(
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "Internal Server Error",
+                "An unexpected error occurred",
+                null
+        );
+    }
+
+    private boolean hasConstraintViolation(
+            Throwable exception,
+            String expectedConstraint
+    ) {
+        Throwable current = exception;
+
+        while (current != null) {
+            if (current instanceof ConstraintViolationException violation
+                    && expectedConstraint.equals(
+                    violation.getConstraintName()
+            )) {
+                return true;
+            }
+
+            current = current.getCause();
+        }
+
+        return false;
     }
 
     @ExceptionHandler(InvalidReservationStateException.class)

@@ -7,15 +7,18 @@ import com.commercescale.identity.security.LoginRateLimiter;
 import com.commercescale.inventory.dto.CreateInventoryRequest;
 import com.commercescale.inventory.dto.InventoryResponse;
 import com.commercescale.inventory.service.InventoryService;
+import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import java.sql.SQLException;
 import java.time.Instant;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -78,6 +81,79 @@ class InventoryControllerTest {
                 .andExpect(jsonPath("$.productId").value(10))
                 .andExpect(jsonPath("$.availableQuantity").value(100))
                 .andExpect(jsonPath("$.reservedQuantity").value(0));
+    }
+
+    @Test
+    void createInventoryShouldReturn409ForConcurrentDuplicate()
+            throws Exception {
+
+        ConstraintViolationException constraintException =
+                new ConstraintViolationException(
+                        "Duplicate inventory",
+                        new SQLException("Duplicate key"),
+                        "inventory_product_id_key"
+                );
+
+        when(inventoryService.createInventory(
+                eq(10L),
+                any(CreateInventoryRequest.class)
+        )).thenThrow(
+                new DataIntegrityViolationException(
+                        "Inventory already exists",
+                        constraintException
+                )
+        );
+
+        String request = """
+                {
+                    "initialQuantity": 100
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/inventory/products/10")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("Conflict"))
+                .andExpect(jsonPath("$.message")
+                        .value("Inventory already exists for this product"));
+    }
+
+    @Test
+    void createInventoryShouldReturn500ForUnrelatedConstraintViolation()
+            throws Exception {
+
+        ConstraintViolationException constraintException =
+                new ConstraintViolationException(
+                        "Foreign key violation",
+                        new SQLException("Foreign key violation"),
+                        "fk_inventory_product"
+                );
+
+        when(inventoryService.createInventory(
+                eq(10L),
+                any(CreateInventoryRequest.class)
+        )).thenThrow(
+                new DataIntegrityViolationException(
+                        "Database integrity violation",
+                        constraintException
+                )
+        );
+
+        String request = """
+                {
+                    "initialQuantity": 100
+                }
+                """;
+
+        mockMvc.perform(post("/api/v1/inventory/products/10")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.status").value(500))
+                .andExpect(jsonPath("$.error")
+                        .value("Internal Server Error"));
     }
 
     @Test
