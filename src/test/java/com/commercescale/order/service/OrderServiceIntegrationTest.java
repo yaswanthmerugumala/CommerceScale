@@ -27,6 +27,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -299,6 +304,109 @@ class OrderServiceIntegrationTest {
                 1,
                 cartService.getCart(user.getId()).size()
         );
+    }
+
+    @Test
+    void concurrentCheckoutShouldCreateOnlyOneOrderAndReservation()
+            throws Exception {
+
+        User user = createUser();
+        Product product = createProduct();
+        Inventory inventory = createInventory(product, 10);
+
+        cartService.addItem(user.getId(), product.getId(), 2);
+
+        long ordersBefore = orderRepository.count();
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            Future<Boolean> firstCheckout = executor.submit(() -> {
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException(
+                            "Checkout start signal timed out"
+                    );
+                }
+
+                try {
+                    orderService.checkout(user.getId());
+                    return true;
+                } catch (IllegalArgumentException exception) {
+                    return false;
+                }
+            });
+
+            Future<Boolean> secondCheckout = executor.submit(() -> {
+                ready.countDown();
+
+                if (!start.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException(
+                            "Checkout start signal timed out"
+                    );
+                }
+
+                try {
+                    orderService.checkout(user.getId());
+                    return true;
+                } catch (IllegalArgumentException exception) {
+                    return false;
+                }
+            });
+
+            assertTrue(
+                    ready.await(10, TimeUnit.SECONDS),
+                    "Both checkout threads should become ready"
+            );
+
+            start.countDown();
+
+            boolean firstSucceeded =
+                    firstCheckout.get(30, TimeUnit.SECONDS);
+
+            boolean secondSucceeded =
+                    secondCheckout.get(30, TimeUnit.SECONDS);
+
+            assertEquals(
+                    1,
+                    (firstSucceeded ? 1 : 0)
+                            + (secondSucceeded ? 1 : 0),
+                    "Exactly one checkout should succeed"
+            );
+
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+        }
+
+        // Only one order should have been created.
+        assertEquals(
+                ordersBefore + 1,
+                orderRepository.count()
+        );
+
+        // Inventory must be reserved exactly once.
+        Inventory updatedInventory = inventoryRepository
+                .findByProductId(product.getId())
+                .orElseThrow();
+
+        assertEquals(8, updatedInventory.getAvailableQuantity());
+        assertEquals(2, updatedInventory.getReservedQuantity());
+
+        // Exactly one reservation should exist.
+        assertEquals(
+                1,
+                reservationRepository
+                        .findAllByInventoryId(inventory.getId())
+                        .size()
+        );
+
+        // The cart should have been cleared.
+        assertTrue(cartService.getCart(user.getId()).isEmpty());
     }
 
     @Test
