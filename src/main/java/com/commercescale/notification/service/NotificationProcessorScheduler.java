@@ -4,6 +4,7 @@ package com.commercescale.notification.service;
 import com.commercescale.notification.dto.NotificationClaim;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,19 +25,36 @@ public class NotificationProcessorScheduler {
     private static final Logger log =
             LoggerFactory.getLogger(NotificationProcessorScheduler.class);
 
-    private static final int BATCH_SIZE = 10;
-    private static final Duration LEASE_DURATION = Duration.ofMinutes(3);
-
     private final NotificationClaimService claimService;
     private final NotificationProcessor processor;
+    private final int batchSize;
+    private final Duration leaseDuration;
     private final String workerId = UUID.randomUUID().toString();
 
     public NotificationProcessorScheduler(
             NotificationClaimService claimService,
-            NotificationProcessor processor
+            NotificationProcessor processor,
+            @Value("${app.notification.processor.batch-size:1}")
+            int batchSize,
+            @Value("${app.notification.processor.lease-duration-ms:180000}")
+            long leaseDurationMs
     ) {
+        if (batchSize < 1 || batchSize > 1000) {
+            throw new IllegalArgumentException(
+                    "Notification batch size must be between 1 and 1000"
+            );
+        }
+
+        if (leaseDurationMs < 1) {
+            throw new IllegalArgumentException(
+                    "Notification lease duration must be positive"
+            );
+        }
+
         this.claimService = claimService;
         this.processor = processor;
+        this.batchSize = batchSize;
+        this.leaseDuration = Duration.ofMillis(leaseDurationMs);
     }
 
     @Scheduled(
@@ -46,8 +64,8 @@ public class NotificationProcessorScheduler {
         try {
             List<NotificationClaim> claims = claimService.claimBatch(
                     workerId,
-                    BATCH_SIZE,
-                    LEASE_DURATION
+                    batchSize,
+                    leaseDuration
             );
 
             for (NotificationClaim claim : claims) {

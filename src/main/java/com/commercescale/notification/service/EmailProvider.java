@@ -9,7 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 @Component
-public class EmailProvider {
+public class EmailProvider implements EmailSender {
 
     private static final Logger log =
             LoggerFactory.getLogger(EmailProvider.class);
@@ -20,6 +20,7 @@ public class EmailProvider {
         this.jdbcTemplate = jdbcTemplate;
     }
 
+    @Override
     public boolean send(
             UUID eventId,
             String recipient,

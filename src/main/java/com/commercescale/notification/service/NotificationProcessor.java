@@ -24,16 +24,16 @@ public class NotificationProcessor {
 
     private final NotificationInboxRepository inboxRepository;
     private final NotificationClaimService claimService;
-    private final EmailProvider emailProvider;
+    private final EmailSender emailSender;
 
     public NotificationProcessor(
             NotificationInboxRepository inboxRepository,
             NotificationClaimService claimService,
-            EmailProvider emailProvider
+            EmailSender emailSender
     ) {
         this.inboxRepository = inboxRepository;
         this.claimService = claimService;
-        this.emailProvider = emailProvider;
+        this.emailSender = emailSender;
     }
 
     public void processClaim(NotificationClaim claim) {
@@ -132,7 +132,7 @@ public class NotificationProcessor {
 
         switch (inbox.getEventType()) {
             case "ORDER_CREATED" ->
-                    emailProvider.send(
+                    emailSender.send(
                             inbox.getEventId(),
                             recipient,
                             "Order received",
@@ -140,7 +140,7 @@ public class NotificationProcessor {
                     );
 
             case "PAYMENT_SUCCEEDED" ->
-                    emailProvider.send(
+                    emailSender.send(
                             inbox.getEventId(),
                             recipient,
                             "Payment successful",
@@ -148,7 +148,7 @@ public class NotificationProcessor {
                     );
 
             case "PAYMENT_FAILED" ->
-                    emailProvider.send(
+                    emailSender.send(
                             inbox.getEventId(),
                             recipient,
                             "Payment failed",

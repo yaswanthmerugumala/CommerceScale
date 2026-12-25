@@ -31,7 +31,7 @@ class NotificationProcessorTest {
     private NotificationClaimService claimService;
 
     @Mock
-    private EmailProvider emailProvider;
+    private EmailSender emailProvider;
 
     @Mock
     private NotificationInbox inbox;
